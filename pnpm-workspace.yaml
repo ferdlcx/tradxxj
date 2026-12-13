@@ -1,0 +1,5 @@
+ignoredBuiltDependencies:
+  - bufferutil
+  - ccxt
+  - sharp
+  - utf-8-validate
