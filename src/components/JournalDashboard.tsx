@@ -58,7 +58,6 @@ function fmtUsd(val: number, withPlus = true): string {
 }
 
 export function JournalDashboard({
-  userEmail,
   initialAccounts,
   initialVouchers,
   initialTrades,
@@ -342,7 +341,7 @@ export function JournalDashboard({
                 ) : null}
               </div>
               <p className="text-[11px] text-slate-400 truncate max-w-[180px] sm:max-w-xs">
-                {userEmail}
+                Private Key Vault • Active
               </p>
             </div>
           </div>
@@ -380,11 +379,10 @@ export function JournalDashboard({
             <button
               type="button"
               onClick={() => setCsvModalOpen(true)}
-              disabled={initialAccounts.length === 0}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-xs font-medium text-slate-200 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-semibold text-emerald-300 cursor-pointer"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400" />
-              <span>Import CSV</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Multi-Paste / AI</span>
             </button>
 
             <button
@@ -532,6 +530,15 @@ export function JournalDashboard({
                 <span>
                   1-Klik Setup: Bybit + Binance + Gate.io + WEEX + Bitget
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCsvModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-semibold text-amber-300 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Langsung Multi-Paste / SS AI</span>
               </button>
 
               <button
@@ -811,10 +818,9 @@ export function JournalDashboard({
                 <button
                   type="button"
                   onClick={() => setCsvModalOpen(true)}
-                  disabled={initialAccounts.length === 0}
-                  className="px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-950 text-xs text-amber-300 font-medium cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-300 font-semibold cursor-pointer"
                 >
-                  CSV
+                  Multi-Paste / AI
                 </button>
               </div>
             </div>
@@ -1184,10 +1190,9 @@ export function JournalDashboard({
                 <button
                   type="button"
                   onClick={() => setCsvModalOpen(true)}
-                  disabled={initialAccounts.length === 0}
-                  className="px-3.5 py-2 rounded-xl border border-slate-700 bg-slate-950 text-xs font-semibold text-amber-300 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer"
                 >
-                  Import CSV
+                  Multi-Paste / SS AI
                 </button>
                 <button
                   type="button"
@@ -1413,11 +1418,17 @@ export function JournalDashboard({
         <CsvImportModal
           open={csvModalOpen}
           accounts={initialAccounts}
+          existingTrades={initialTrades}
           defaultAccountId={
             selectedAccountId !== "all" ? selectedAccountId : undefined
           }
           onClose={() => setCsvModalOpen(false)}
-          onImported={refreshData}
+          onImported={(summaryMsg) => {
+            if (summaryMsg) {
+              setBannerMsg({ type: "ok", text: summaryMsg });
+            }
+            refreshData();
+          }}
         />
       ) : null}
 

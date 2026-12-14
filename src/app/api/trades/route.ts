@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { metric } from "@vercel/functions";
 import { createClient } from "@/lib/supabase/server";
 import { calculateDualPnl, estimateGrossPnlFromPrices } from "@/lib/pnl";
+import { getExchangePreset } from "@/lib/exchanges";
 import type { MarginSource, TradeSide, TradeSource } from "@/lib/types";
 
 export async function POST(request: Request) {
@@ -17,17 +18,100 @@ export async function POST(request: Request) {
 
     const body = await request.json();
 
-    // Batch import mode (CSV)
+    // Batch import mode (Smart Multi-Paste & CSV — supports multi-CEX in a single batch!)
     if (Array.isArray(body.trades)) {
-      const accountId = String(body.accountId || "");
-      if (!accountId) {
+      if (body.trades.length === 0) {
         return NextResponse.json(
-          { error: "Pilih akun CEX tujuan import." },
+          { error: "Tidak ada baris trade untuk disimpan." },
           { status: 400 }
         );
       }
 
-      const rows = body.trades.map((item: Record<string, unknown>) => {
+      const fallbackAccountId = body.accountId ? String(body.accountId) : null;
+
+      // Load user's existing CEX accounts so we can route per-row exchangeId or auto-create missing CEX accounts!
+      const { data: existingAccs, error: accErr } = await supabase
+        .from("cex_accounts")
+        .select("id, exchange_id, exchange_name, account_label")
+        .eq("user_id", userId);
+
+      if (accErr) {
+        return NextResponse.json({ error: accErr.message }, { status: 400 });
+      }
+
+      const accountIdByExchange = new Map<string, string>();
+      const validAccountIds = new Set<string>();
+      for (const acc of existingAccs ?? []) {
+        validAccountIds.add(acc.id);
+        const slug = String(acc.exchange_id).toLowerCase();
+        if (!accountIdByExchange.has(slug)) {
+          accountIdByExchange.set(slug, acc.id);
+        }
+      }
+
+      // Auto-create any CEX referenced in the multi-paste that does not exist yet
+      let autoCreatedAccounts = 0;
+      const neededExchanges = new Set<string>();
+      for (const item of body.trades as Array<Record<string, unknown>>) {
+        const rowAccId = item.accountId ? String(item.accountId) : null;
+        if (rowAccId && validAccountIds.has(rowAccId)) continue;
+
+        const rowExId = item.exchangeId
+          ? String(item.exchangeId).trim().toLowerCase()
+          : null;
+        if (rowExId && !accountIdByExchange.has(rowExId)) {
+          neededExchanges.add(rowExId);
+        } else if (
+          !rowExId &&
+          (!fallbackAccountId || !validAccountIds.has(fallbackAccountId))
+        ) {
+          neededExchanges.add("bybit");
+        }
+      }
+
+      for (const exSlug of neededExchanges) {
+        const preset = getExchangePreset(exSlug);
+        const { data: newAcc, error: createAccErr } = await supabase
+          .from("cex_accounts")
+          .insert({
+            user_id: userId,
+            exchange_id: exSlug,
+            exchange_name: preset.name,
+            account_label: `${preset.name} Auto`,
+            color: preset.color,
+            default_margin_source: "real",
+            default_market_type: "swap",
+          })
+          .select("id")
+          .single();
+
+        if (!createAccErr && newAcc) {
+          accountIdByExchange.set(exSlug, newAcc.id);
+          validAccountIds.add(newAcc.id);
+          autoCreatedAccounts++;
+        }
+      }
+
+      // Deduplicate externalTradeIds inside request payload itself
+      const batchSeenKeys = new Set<string>();
+      const rowsToUpsert: Array<Record<string, unknown>> = [];
+
+      for (const item of body.trades as Array<Record<string, unknown>>) {
+        const rowAccId = item.accountId ? String(item.accountId) : null;
+        const rowExId = item.exchangeId
+          ? String(item.exchangeId).trim().toLowerCase()
+          : null;
+
+        const resolvedAccountId =
+          (rowAccId && validAccountIds.has(rowAccId) ? rowAccId : null) ??
+          (rowExId ? accountIdByExchange.get(rowExId) ?? null : null) ??
+          (fallbackAccountId && validAccountIds.has(fallbackAccountId)
+            ? fallbackAccountId
+            : null) ??
+          Array.from(validAccountIds)[0];
+
+        if (!resolvedAccountId) continue;
+
         const marginSource = (item.marginSource as MarginSource) || "real";
         const grossPnl = Number(item.grossPnl) || 0;
         const feeTotal = Math.max(0, Number(item.feeTotal) || 0);
@@ -47,12 +131,28 @@ export async function POST(request: Request) {
           voucherCoveragePct: coveragePct,
         });
 
-        return {
+        const symbol = String(item.symbol || "BTC/USDT").toUpperCase();
+        const side: TradeSide =
+          ((item.side as TradeSide) || "long") === "short" ? "short" : "long";
+        const openedAt = item.openedAt
+          ? String(item.openedAt)
+          : new Date().toISOString();
+        const closedAt = item.closedAt ? String(item.closedAt) : openedAt;
+
+        const externalTradeId = item.externalTradeId
+          ? String(item.externalTradeId)
+          : `fp_${resolvedAccountId}_${symbol}_${side}_${grossPnl.toFixed(2)}_${closedAt.slice(0, 16)}`;
+
+        const dedupeKey = `${resolvedAccountId}::${externalTradeId}`;
+        if (batchSeenKeys.has(dedupeKey)) continue;
+        batchSeenKeys.add(dedupeKey);
+
+        rowsToUpsert.push({
           user_id: userId,
-          account_id: accountId,
+          account_id: resolvedAccountId,
           voucher_id: body.voucherId || null,
-          symbol: String(item.symbol || "BTC/USDT").toUpperCase(),
-          side: ((item.side as TradeSide) || "long") === "short" ? "short" : "long",
+          symbol,
+          side,
           status: "closed",
           margin_source: marginSource,
           leverage: Math.max(1, Number(item.leverage) || 10),
@@ -68,22 +168,17 @@ export async function POST(request: Request) {
           raw_net_pnl: dual.rawNetPnl,
           voucher_absorbed_loss: dual.voucherAbsorbedLoss,
           real_net_pnl: dual.realNetPnl,
+          notes: item.notes ? String(item.notes).trim() : null,
           source: "csv" as TradeSource,
-          external_trade_id: item.externalTradeId
-            ? String(item.externalTradeId)
-            : null,
-          opened_at: item.openedAt
-            ? String(item.openedAt)
-            : new Date().toISOString(),
-          closed_at: item.closedAt
-            ? String(item.closedAt)
-            : new Date().toISOString(),
-        };
-      });
+          external_trade_id: externalTradeId,
+          opened_at: openedAt,
+          closed_at: closedAt,
+        });
+      }
 
       const { data, error } = await supabase
         .from("trades")
-        .upsert(rows, {
+        .upsert(rowsToUpsert, {
           onConflict: "account_id,external_trade_id",
           ignoreDuplicates: true,
         })
@@ -94,11 +189,20 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: error.message }, { status: 400 });
       }
 
-      metric("journal.trades_saved", data?.length || 1, {
+      const insertedCount = data?.length ?? 0;
+      const skippedCount = Math.max(0, body.trades.length - insertedCount);
+
+      metric("journal.trades_saved", Math.max(1, insertedCount), {
         source: "csv",
         outcome: "success",
       });
-      return NextResponse.json({ trades: data ?? [], count: data?.length ?? 0 });
+
+      return NextResponse.json({
+        trades: data ?? [],
+        count: insertedCount,
+        skippedDuplicates: skippedCount,
+        autoCreatedAccounts,
+      });
     }
 
     // Single manual trade entry
@@ -126,7 +230,11 @@ export async function POST(request: Request) {
     const quantity = body.quantity ? Number(body.quantity) : null;
 
     let grossPnl = 0;
-    if (body.grossPnl !== undefined && body.grossPnl !== "" && body.grossPnl !== null) {
+    if (
+      body.grossPnl !== undefined &&
+      body.grossPnl !== "" &&
+      body.grossPnl !== null
+    ) {
       grossPnl = Number(body.grossPnl) || 0;
     } else if (status === "closed") {
       grossPnl =
@@ -150,7 +258,6 @@ export async function POST(request: Request) {
             ? 0
             : 50;
 
-    // Check if linked voucher restricts profit withdrawability
     let profitWithdrawable = true;
     if (body.voucherId) {
       const { data: vData } = await supabase
@@ -196,15 +303,17 @@ export async function POST(request: Request) {
           : openedAt
         : null;
 
+    const symbol = String(body.symbol || "BTC/USDT")
+      .trim()
+      .toUpperCase();
+
     const { data: created, error } = await supabase
       .from("trades")
       .insert({
         user_id: userId,
         account_id: accountId,
         voucher_id: body.voucherId || null,
-        symbol: String(body.symbol || "BTC/USDT")
-          .trim()
-          .toUpperCase(),
+        symbol,
         side,
         status,
         margin_source: marginSource,
@@ -241,7 +350,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    // Update linked voucher's used_amount if voucher absorbed loss
     if (body.voucherId && dual.voucherAbsorbedLoss > 0) {
       const { data: vRow } = await supabase
         .from("vouchers")
