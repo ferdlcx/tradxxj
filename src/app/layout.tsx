@@ -1,24 +1,26 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Bricolage_Grotesque, Inter } from "next/font/google";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const bricolage = Bricolage_Grotesque({
+  variable: "--font-display",
   subsets: ["latin"],
+  weight: ["600", "700"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const inter = Inter({
+  variable: "--font-body",
   subsets: ["latin"],
+  weight: ["400", "500", "600"],
 });
 
 export const metadata: Metadata = {
-  title: "TradxxJ — Multi-CEX & Voucher Trading Journal",
+  title: "TradxxJ — Multi-CEX & Voucher Ledger",
   description:
-    "Jurnal trading crypto multi-CEX (Bybit, Binance, Gate.io, WEEX, dll.) dengan pemisahan Real Wallet PnL vs Bonus Voucher / Trial Fund.",
+    "Buku besar jurnal trading crypto multi-CEX dengan pemisahan Real Cashflow PnL dan Bonus Voucher / Trial Fund.",
   appleWebApp: {
     capable: true,
-    statusBarStyle: "black-translucent",
+    statusBarStyle: "default",
     title: "TradxxJ",
   },
   icons: {
@@ -28,10 +30,9 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#070b12",
+  themeColor: "#F8FAFC",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
 };
 
 export default function RootLayout({
@@ -42,9 +43,9 @@ export default function RootLayout({
   return (
     <html
       lang="id"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
+      className={`${bricolage.variable} ${inter.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-[#070b12] text-slate-100">
+      <body className="min-h-full bg-[#F8FAFC] text-[#0F172A]">
         {children}
       </body>
     </html>

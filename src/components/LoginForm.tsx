@@ -2,16 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  KeyRound,
-  TrendingUp,
-  Ticket,
-  Layers,
-  ShieldCheck,
-  Loader2,
-  Delete,
-  ArrowRight,
-} from "lucide-react";
+import { Delete, ArrowRight, Loader2 } from "lucide-react";
 
 export function LoginForm() {
   const router = useRouter();
@@ -35,14 +26,14 @@ export function LoginForm() {
 
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setErrorMsg(json.error || "Private Key tidak valid.");
+        setErrorMsg(json.error || "Private Key tidak cocok.");
         setAccessKey("");
       } else {
         router.replace("/");
         router.refresh();
       }
     } catch {
-      setErrorMsg("Gagal menghubungi server.");
+      setErrorMsg("Koneksi ke server gagal. Coba ulangi.");
     } finally {
       setLoading(false);
     }
@@ -56,8 +47,7 @@ export function LoginForm() {
   function handleDigitPress(digit: string) {
     if (loading) return;
     setErrorMsg(null);
-    const next = `${accessKey}${digit}`;
-    setAccessKey(next);
+    setAccessKey((prev) => `${prev}${digit}`);
   }
 
   function handleBackspace() {
@@ -66,106 +56,167 @@ export function LoginForm() {
   }
 
   return (
-    <div className="min-h-screen bg-[#070b12] text-slate-100 flex flex-col justify-center px-4 py-8">
-      <div className="mx-auto w-full max-w-sm">
-        <div className="flex items-center justify-center gap-3 mb-6">
-          <div className="h-11 w-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-            <TrendingUp className="w-6 h-6" />
+    <div className="min-h-dvh flex flex-col bg-[#F8FAFC] text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <span
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[#0F766E] font-display text-xs font-bold text-white"
+              aria-hidden="true"
+            >
+              TX
+            </span>
+            <span className="font-display text-base font-semibold tracking-tight text-slate-900">
+              TradxxJ
+            </span>
           </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-white">
-              TradxxJ Vault
-            </h1>
-            <p className="text-xs text-slate-400">
-              Private Multi-CEX &amp; Voucher Journal
+          <span className="text-xs font-medium text-slate-600">
+            Private Ledger Vault
+          </span>
+        </div>
+      </header>
+
+      <main className="flex flex-1 items-center px-4 py-12 sm:px-6">
+        <div className="mx-auto grid w-full max-w-4xl gap-10 md:grid-cols-[1.15fr_0.85fr] md:items-start">
+          {/* Left editorial context — asymmetric 2-column split */}
+          <section className="max-w-xl pt-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#0F766E]">
+              Multi-CEX &amp; Voucher Accounting
             </p>
-          </div>
-        </div>
+            <h1 className="mt-2 font-display text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
+              Rekonsiliasi PnL uang asli terpisah dari saldo trial fund.
+            </h1>
+            <p className="mt-3 max-w-prose text-sm leading-relaxed text-slate-600">
+              Buku besar pribadi untuk memantau eksekusi lintas exchange (Bybit,
+              Binance, Gate.io, WEEX, Bitget, dan sumber lainnya) tanpa merusak
+              perhitungan drawdown modal pribadi saat menggunakan voucher bonus.
+            </p>
 
-        <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 backdrop-blur-xl p-5 shadow-2xl">
-          <div className="flex items-center justify-center gap-2 text-xs font-semibold text-emerald-300 mb-4">
-            <KeyRound className="w-4 h-4 text-emerald-400" />
-            <span>Masukkan Private Key Akses</span>
-          </div>
+            <dl className="mt-8 grid grid-cols-2 gap-6 border-t border-slate-200 pt-6 text-xs">
+              <div>
+                <dt className="font-medium text-slate-900">
+                  Dual-Ledger Engine
+                </dt>
+                <dd className="mt-1 text-slate-600">
+                  Memisahkan Real Wallet Cashflow dari Pure Strategy Skill pada
+                  setiap penutupan posisi.
+                </dd>
+              </div>
+              <div>
+                <dt className="font-medium text-slate-900">
+                  Anti-Redundant Import
+                </dt>
+                <dd className="mt-1 text-slate-600">
+                  Mendukung ekstraksi multi-paste dari AI, tabel histori CEX,
+                  maupun sinkronisasi API Read-Only.
+                </dd>
+              </div>
+            </dl>
+          </section>
 
-          {errorMsg ? (
-            <div className="mb-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-center text-xs text-rose-300">
-              {errorMsg}
-            </div>
-          ) : null}
+          {/* Right compact keypad card */}
+          <section
+            aria-label="Autentikasi Private Key"
+            className="rounded-lg border border-slate-200 bg-white p-6"
+          >
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              Buka Buku Besar
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Masukkan kode akses pribadi untuk membuka sesi terenkripsi.
+            </p>
 
-          <form onSubmit={handleFormSubmit} className="space-y-4">
-            <input
-              type="password"
-              inputMode="numeric"
-              autoFocus
-              required
-              value={accessKey}
-              onChange={(e) => {
-                setErrorMsg(null);
-                setAccessKey(e.target.value);
-              }}
-              placeholder="••••"
-              className="w-full text-center tracking-[0.45em] text-xl font-mono rounded-xl border border-slate-800 bg-slate-950 px-4 py-3 text-white placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
-            />
+            {errorMsg ? (
+              <div
+                role="alert"
+                className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+              >
+                {errorMsg}
+              </div>
+            ) : null}
 
-            {/* Quick Thumb Keypad (great for mobile PWA & fast click) */}
-            <div className="grid grid-cols-3 gap-2 select-none">
-              {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => handleDigitPress(d)}
-                  className="py-3 rounded-xl border border-slate-800/90 bg-slate-950/80 hover:bg-slate-800 active:scale-[0.98] text-base font-mono font-semibold text-slate-100 transition cursor-pointer"
+            <form onSubmit={handleFormSubmit} className="mt-4 space-y-4">
+              <div>
+                <label
+                  htmlFor="vault-access-key"
+                  className="block text-xs font-medium text-slate-700"
                 >
-                  {d}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={handleBackspace}
-                title="Hapus"
-                className="py-3 rounded-xl border border-slate-800/90 bg-slate-950/60 hover:bg-slate-800 flex items-center justify-center text-slate-400 hover:text-white transition cursor-pointer"
-              >
-                <Delete className="w-5 h-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDigitPress("0")}
-                className="py-3 rounded-xl border border-slate-800/90 bg-slate-950/80 hover:bg-slate-800 active:scale-[0.98] text-base font-mono font-semibold text-slate-100 transition cursor-pointer"
-              >
-                0
-              </button>
-              <button
-                type="submit"
-                disabled={loading || !accessKey.trim()}
-                className="py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold flex items-center justify-center transition cursor-pointer"
-              >
-                {loading ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                ) : (
-                  <ArrowRight className="w-5 h-5" />
-                )}
-              </button>
-            </div>
-          </form>
+                  Private Key
+                </label>
+                <input
+                  id="vault-access-key"
+                  type="password"
+                  inputMode="numeric"
+                  autoFocus
+                  required
+                  aria-invalid={Boolean(errorMsg)}
+                  value={accessKey}
+                  onChange={(e) => {
+                    setErrorMsg(null);
+                    setAccessKey(e.target.value);
+                  }}
+                  placeholder="••••"
+                  className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-center text-lg font-semibold tracking-[0.4em] tabular-nums text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+                />
+              </div>
 
-          <div className="mt-5 pt-4 border-t border-slate-800/80 grid grid-cols-3 gap-2 text-[10px] text-slate-400">
-            <div className="flex flex-col items-center text-center gap-1 p-1.5 rounded-xl bg-slate-950/50">
-              <Layers className="w-3.5 h-3.5 text-sky-400" />
-              <span>Multi-CEX</span>
-            </div>
-            <div className="flex flex-col items-center text-center gap-1 p-1.5 rounded-xl bg-slate-950/50">
-              <Ticket className="w-3.5 h-3.5 text-amber-400" />
-              <span>Voucher PnL</span>
-            </div>
-            <div className="flex flex-col items-center text-center gap-1 p-1.5 rounded-xl bg-slate-950/50">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Anti-Duplikat</span>
-            </div>
-          </div>
+              <div
+                className="grid grid-cols-3 gap-2 select-none"
+                role="group"
+                aria-label="Keypad numerik"
+              >
+                {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => handleDigitPress(d)}
+                    className="cursor-pointer rounded-md border border-slate-200 bg-slate-50 py-2.5 text-sm font-semibold tabular-nums text-slate-900 hover:border-slate-300 hover:bg-slate-100 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1"
+                  >
+                    {d}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleBackspace}
+                  aria-label="Hapus satu digit"
+                  className="cursor-pointer flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 py-2.5 text-slate-600 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1"
+                >
+                  <Delete aria-hidden="true" className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDigitPress("0")}
+                  className="cursor-pointer rounded-md border border-slate-200 bg-slate-50 py-2.5 text-sm font-semibold tabular-nums text-slate-900 hover:border-slate-300 hover:bg-slate-100 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1"
+                >
+                  0
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading || !accessKey.trim()}
+                  aria-label="Buka sesi jurnal"
+                  className="cursor-pointer flex items-center justify-center rounded-md bg-[#0F766E] py-2.5 text-white hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1"
+                >
+                  {loading ? (
+                    <Loader2
+                      aria-hidden="true"
+                      className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                    />
+                  ) : (
+                    <ArrowRight aria-hidden="true" className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </form>
+          </section>
         </div>
-      </div>
+      </main>
+
+      <footer className="border-t border-slate-200 bg-white py-4">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 text-xs text-slate-600 sm:px-6">
+          <span>TradxxJ Personal Trading Ledger</span>
+          <span>PostgreSQL RLS • AES-256-GCM Read-Only Sync</span>
+        </div>
+      </footer>
     </div>
   );
 }

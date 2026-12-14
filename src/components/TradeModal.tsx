@@ -4,7 +4,8 @@ import { useState, useMemo } from "react";
 import { COMMON_SETUP_TAGS, MARGIN_SOURCE_META } from "@/lib/exchanges";
 import { calculateDualPnl, estimateGrossPnlFromPrices } from "@/lib/pnl";
 import type { CexAccount, MarginSource, TradeSide, Voucher } from "@/lib/types";
-import { X, Loader2, Sparkles, ChevronDown, ChevronUp } from "lucide-react";
+import { ModalDialog } from "./ModalDialog";
+import { Loader2, ChevronDown, ChevronUp } from "lucide-react";
 
 const QUICK_PAIRS = [
   "BTC/USDT",
@@ -23,6 +24,9 @@ interface TradeModalProps {
   vouchers: Voucher[];
   defaultAccountId?: string;
 }
+
+const INPUT_CLASS =
+  "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1";
 
 export function TradeModal({
   open,
@@ -129,8 +133,6 @@ export function TradeModal({
     manualRealPnl,
   ]);
 
-  if (!open) return null;
-
   function handleAccountChange(nextId: string) {
     setAccountId(nextId);
     setVoucherId("");
@@ -144,7 +146,10 @@ export function TradeModal({
     setVoucherId(vId);
     const v = accountVouchers.find((item) => item.id === vId);
     if (v) {
-      if (v.voucher_type === "trial_fund" || v.voucher_type === "locked_bonus") {
+      if (
+        v.voucher_type === "trial_fund" ||
+        v.voucher_type === "locked_bonus"
+      ) {
         setMarginSource("trial_fund");
       } else if (v.voucher_type === "loss_rebate") {
         setMarginSource("loss_rebate");
@@ -199,7 +204,9 @@ export function TradeModal({
           setupTag: setupTag || null,
           notes: notes || null,
           isManualPnlOverride: manualOverride,
-          manualRealNetPnl: manualOverride ? Number(manualRealPnl) || 0 : undefined,
+          manualRealNetPnl: manualOverride
+            ? Number(manualRealPnl) || 0
+            : undefined,
         }),
       });
 
@@ -218,471 +225,546 @@ export function TradeModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4">
-      <div className="w-full max-w-xl max-h-[93vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title="Catat Transaksi Closed Trade"
+      subtitle="Pisahkan hasil strategi murni dari dampak ke dompet uang asli."
+      maxWidthClass="max-w-xl"
+    >
+      {error ? (
+        <div
+          role="alert"
+          className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+        >
+          {error}
+        </div>
+      ) : null}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <h2 className="text-base font-bold text-white">
-              Catat Trade Baru (Quick Journal)
-            </h2>
-            <p className="text-xs text-slate-400">
-              Otomatis pisahkan hasil Trading Skill vs dampak ke Uang Asli
-            </p>
+            <label
+              htmlFor="tr-account"
+              className="block text-xs font-medium text-slate-700 mb-1"
+            >
+              Akun CEX
+            </label>
+            <select
+              id="tr-account"
+              value={activeAccountId}
+              onChange={(e) => handleAccountChange(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.exchange_name} — {acc.account_label}
+                </option>
+              ))}
+            </select>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div>
+            <label
+              htmlFor="tr-symbol"
+              className="block text-xs font-medium text-slate-700 mb-1"
+            >
+              Pair / Kontrak
+            </label>
+            <input
+              id="tr-symbol"
+              type="text"
+              required
+              value={symbol}
+              onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+              placeholder="BTC/USDT"
+              className={INPUT_CLASS}
+            />
+          </div>
         </div>
 
-        {error ? (
-          <div className="mb-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-            {error}
-          </div>
-        ) : null}
+        {/* Quick pair buttons (rounded-md, never pill spam) */}
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Pair populer">
+          {QUICK_PAIRS.map((p) => (
+            <button
+              key={p}
+              type="button"
+              aria-pressed={symbol === p}
+              onClick={() => setSymbol(p)}
+              className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                symbol === p
+                  ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              }`}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {/* CEX Account & Pair */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Akun CEX
-              </label>
-              <select
-                value={activeAccountId}
-                onChange={(e) => handleAccountChange(e.target.value)}
-                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-white"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.exchange_name} — {acc.account_label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Pair / Symbol
-              </label>
-              <input
-                type="text"
-                required
-                value={symbol}
-                onChange={(e) => setSymbol(e.target.value.toUpperCase())}
-                placeholder="BTC/USDT"
-                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-          </div>
-
-          {/* Quick pair pills */}
-          <div className="flex flex-wrap gap-1.5">
-            {QUICK_PAIRS.map((p) => (
+        {/* Side & Leverage */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <fieldset>
+            <legend className="block text-xs font-medium text-slate-700 mb-1">
+              Arah Posisi
+            </legend>
+            <div className="grid grid-cols-2 gap-1.5 rounded-md border border-slate-200 bg-slate-50 p-1">
               <button
-                key={p}
                 type="button"
-                onClick={() => setSymbol(p)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition cursor-pointer ${
-                  symbol === p
-                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                    : "border-slate-800 bg-slate-950 text-slate-400 hover:text-white"
+                aria-pressed={side === "long"}
+                onClick={() => setSide("long")}
+                className={`cursor-pointer rounded-sm py-1.5 text-xs font-semibold transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                  side === "long"
+                    ? "bg-emerald-700 text-white"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                {p}
+                LONG ↑
               </button>
-            ))}
-          </div>
-
-          {/* Side & Leverage */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Posisi
-              </label>
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setSide("long")}
-                  className={`py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    side === "long"
-                      ? "bg-emerald-500 text-slate-950"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  LONG
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSide("short")}
-                  className={`py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    side === "short"
-                      ? "bg-rose-500 text-white"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  SHORT
-                </button>
-              </div>
+              <button
+                type="button"
+                aria-pressed={side === "short"}
+                onClick={() => setSide("short")}
+                className={`cursor-pointer rounded-sm py-1.5 text-xs font-semibold transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                  side === "short"
+                    ? "bg-red-700 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                SHORT ↓
+              </button>
             </div>
+          </fieldset>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Leverage (x)
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  type="number"
-                  min="1"
-                  max="500"
-                  value={leverage}
-                  onChange={(e) => setLeverage(e.target.value)}
-                  className="w-20 rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-sm text-white font-mono"
-                />
-                <div className="flex-1 flex items-center gap-1 overflow-x-auto">
-                  {["10", "20", "50", "100"].map((lv) => (
-                    <button
-                      key={lv}
-                      type="button"
-                      onClick={() => setLeverage(lv)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-mono border cursor-pointer ${
-                        leverage === lv
-                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                          : "border-slate-800 bg-slate-950 text-slate-400"
-                      }`}
-                    >
-                      {lv}x
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Margin Source & Active Voucher Link */}
-          <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3.5 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-amber-200 inline-flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                Tipe Margin / Skema Bonus Voucher
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-              {(
-                [
-                  "real",
-                  "trial_fund",
-                  "loss_rebate",
-                  "fee_rebate",
-                  "mixed",
-                ] as MarginSource[]
-              ).map((ms) => {
-                const meta = MARGIN_SOURCE_META[ms];
-                const active = marginSource === ms;
-                return (
+          <div>
+            <label
+              htmlFor="tr-leverage"
+              className="block text-xs font-medium text-slate-700 mb-1"
+            >
+              Leverage (x)
+            </label>
+            <div className="flex gap-1.5">
+              <input
+                id="tr-leverage"
+                type="number"
+                min="1"
+                max="500"
+                value={leverage}
+                onChange={(e) => setLeverage(e.target.value)}
+                className="w-20 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm tabular-nums text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+              />
+              <div className="flex flex-1 items-center gap-1">
+                {["10", "20", "50", "100"].map((lv) => (
                   <button
-                    key={ms}
+                    key={lv}
                     type="button"
-                    onClick={() => setMarginSource(ms)}
-                    className={`px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
-                      active
-                        ? "border-amber-400 bg-amber-500/20 text-white"
-                        : "border-slate-800 bg-slate-950/80 text-slate-400 hover:text-slate-200"
+                    aria-pressed={leverage === lv}
+                    onClick={() => setLeverage(lv)}
+                    className={`cursor-pointer rounded-md border px-2 py-1.5 text-xs font-medium tabular-nums transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                      leverage === lv
+                        ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
                     }`}
                   >
-                    {meta.shortLabel}
+                    {lv}x
                   </button>
-                );
-              })}
-            </div>
-
-            <p className="text-[11px] text-slate-400">
-              {MARGIN_SOURCE_META[marginSource]?.description}
-            </p>
-
-            {accountVouchers.length > 0 ? (
-              <div>
-                <label className="block text-[11px] text-slate-300 mb-1">
-                  Hubungkan ke Voucher Aktif di CEX Ini (Opsional)
-                </label>
-                <select
-                  value={voucherId}
-                  onChange={(e) => handleSelectVoucher(e.target.value)}
-                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                >
-                  <option value="">-- Tanpa link voucher spesifik --</option>
-                  {accountVouchers.map((v) => {
-                    const rem = Math.max(
-                      0,
-                      Number(v.amount) - Number(v.used_amount)
-                    );
-                    return (
-                      <option key={v.id} value={v.id}>
-                        {v.title} (Sisa ${rem.toFixed(2)} • Cover{" "}
-                        {v.coverage_pct}%)
-                      </option>
-                    );
-                  })}
-                </select>
+                ))}
               </div>
-            ) : null}
+            </div>
+          </div>
+        </div>
 
-            {marginSource !== "real" ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {marginSource === "mixed" ? (
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Margin Uang Asli ($)
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={marginReal}
-                      onChange={(e) => setMarginReal(e.target.value)}
-                      placeholder="20"
-                      className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-white font-mono"
-                    />
-                  </div>
-                ) : null}
+        {/* Margin Source Selection */}
+        <fieldset className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+          <legend className="px-1 text-xs font-semibold text-slate-800">
+            Sumber Margin &amp; Skema Voucher
+          </legend>
 
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            {(
+              [
+                "real",
+                "trial_fund",
+                "loss_rebate",
+                "fee_rebate",
+                "mixed",
+              ] as MarginSource[]
+            ).map((ms) => {
+              const meta = MARGIN_SOURCE_META[ms];
+              const active = marginSource === ms;
+              return (
+                <button
+                  key={ms}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setMarginSource(ms)}
+                  className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-left text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                    active
+                      ? "border-[#0F766E] bg-white text-[#0F766E] font-semibold"
+                      : "border-slate-200 bg-white text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {meta.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-xs text-slate-600">
+            {MARGIN_SOURCE_META[marginSource]?.description}
+          </p>
+
+          {accountVouchers.length > 0 ? (
+            <div>
+              <label
+                htmlFor="tr-voucher"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Potong dari Kuota Voucher Aktif (Opsional)
+              </label>
+              <select
+                id="tr-voucher"
+                value={voucherId}
+                onChange={(e) => handleSelectVoucher(e.target.value)}
+                className={INPUT_CLASS}
+              >
+                <option value="">-- Tanpa link voucher spesifik --</option>
+                {accountVouchers.map((v) => {
+                  const rem = Math.max(
+                    0,
+                    Number(v.amount) - Number(v.used_amount)
+                  );
+                  return (
+                    <option key={v.id} value={v.id}>
+                      {v.title} (Sisa ${rem.toFixed(2)} • Cover{" "}
+                      {v.coverage_pct}%)
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          ) : null}
+
+          {marginSource !== "real" ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {marginSource === "mixed" ? (
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    Batas / Margin Voucher ($)
+                  <label
+                    htmlFor="tr-margin-real"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Margin Asli ($)
                   </label>
                   <input
+                    id="tr-margin-real"
                     type="number"
                     step="any"
                     min="0"
-                    value={marginVoucher}
-                    onChange={(e) => setMarginVoucher(e.target.value)}
-                    placeholder="Opsional (mis. 50)"
-                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-white font-mono"
+                    value={marginReal}
+                    onChange={(e) => setMarginReal(e.target.value)}
+                    placeholder="20"
+                    className={`${INPUT_CLASS} tabular-nums`}
                   />
                 </div>
+              ) : null}
 
-                {marginSource === "loss_rebate" ||
-                marginSource === "fee_rebate" ||
-                marginSource === "mixed" ? (
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Voucher Cover (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="100"
-                      value={voucherCoveragePct}
-                      onChange={(e) => setVoucherCoveragePct(e.target.value)}
-                      className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-white font-mono"
-                    />
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-
-          {/* Realized PnL & Fee Input */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Closed Gross PnL (USDT)
-              </label>
-              <input
-                type="number"
-                step="any"
-                value={grossPnl}
-                onChange={(e) => setGrossPnl(e.target.value)}
-                placeholder="Misal: 45.5 atau -25"
-                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Total Fee / Funding (USDT)
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                value={feeTotal}
-                onChange={(e) => setFeeTotal(e.target.value)}
-                placeholder="0.00"
-                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-          </div>
-
-          {/* Optional Entry/Exit Price Calculator */}
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowPrices((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white cursor-pointer"
-            >
-              {showPrices ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-              <span>
-                Detail Harga Entry / Exit &amp; Qty (opsional, otomatis hitung
-                PnL jika Gross PnL dikosongkan)
-              </span>
-            </button>
-
-            {showPrices ? (
-              <div className="grid grid-cols-3 gap-2 mt-2">
+              <div>
+                <label
+                  htmlFor="tr-margin-voucher"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Batas Voucher ($)
+                </label>
                 <input
+                  id="tr-margin-voucher"
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={marginVoucher}
+                  onChange={(e) => setMarginVoucher(e.target.value)}
+                  placeholder="Opsional (50)"
+                  className={`${INPUT_CLASS} tabular-nums`}
+                />
+              </div>
+
+              {marginSource === "loss_rebate" ||
+              marginSource === "fee_rebate" ||
+              marginSource === "mixed" ? (
+                <div>
+                  <label
+                    htmlFor="tr-cov-pct"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Cover Loss/Fee (%)
+                  </label>
+                  <input
+                    id="tr-cov-pct"
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={voucherCoveragePct}
+                    onChange={(e) => setVoucherCoveragePct(e.target.value)}
+                    className={`${INPUT_CLASS} tabular-nums`}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </fieldset>
+
+        {/* Gross PnL & Fee */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="tr-gross-pnl"
+              className="block text-xs font-medium text-slate-700 mb-1"
+            >
+              Closed Gross PnL (USDT)
+            </label>
+            <input
+              id="tr-gross-pnl"
+              type="number"
+              step="any"
+              value={grossPnl}
+              onChange={(e) => setGrossPnl(e.target.value)}
+              placeholder="Contoh: 45.5 atau -25"
+              className={`${INPUT_CLASS} tabular-nums`}
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="tr-fee"
+              className="block text-xs font-medium text-slate-700 mb-1"
+            >
+              Total Fee / Funding (USDT)
+            </label>
+            <input
+              id="tr-fee"
+              type="number"
+              step="any"
+              min="0"
+              value={feeTotal}
+              onChange={(e) => setFeeTotal(e.target.value)}
+              placeholder="0.00"
+              className={`${INPUT_CLASS} tabular-nums`}
+            />
+          </div>
+        </div>
+
+        {/* Optional Entry / Exit prices */}
+        <div>
+          <button
+            type="button"
+            aria-expanded={showPrices}
+            onClick={() => setShowPrices((v) => !v)}
+            className="cursor-pointer inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
+          >
+            {showPrices ? (
+              <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            <span>Detail Harga Entry / Exit &amp; Qty (opsional)</span>
+          </button>
+
+          {showPrices ? (
+            <div className="mt-2 grid grid-cols-3 gap-2.5">
+              <div>
+                <label
+                  htmlFor="tr-entry"
+                  className="block text-xs text-slate-600 mb-1"
+                >
+                  Entry Price
+                </label>
+                <input
+                  id="tr-entry"
                   type="number"
                   step="any"
                   value={entryPrice}
                   onChange={(e) => setEntryPrice(e.target.value)}
-                  placeholder="Entry Price"
-                  className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-white font-mono"
+                  className={`${INPUT_CLASS} tabular-nums`}
                 />
+              </div>
+              <div>
+                <label
+                  htmlFor="tr-exit"
+                  className="block text-xs text-slate-600 mb-1"
+                >
+                  Exit Price
+                </label>
                 <input
+                  id="tr-exit"
                   type="number"
                   step="any"
                   value={exitPrice}
                   onChange={(e) => setExitPrice(e.target.value)}
-                  placeholder="Exit Price"
-                  className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-white font-mono"
+                  className={`${INPUT_CLASS} tabular-nums`}
                 />
+              </div>
+              <div>
+                <label
+                  htmlFor="tr-qty"
+                  className="block text-xs text-slate-600 mb-1"
+                >
+                  Qty Kontrak
+                </label>
                 <input
+                  id="tr-qty"
                   type="number"
                   step="any"
                   value={quantity}
                   onChange={(e) => setQuantity(e.target.value)}
-                  placeholder="Qty Coin"
-                  className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-white font-mono"
+                  className={`${INPUT_CLASS} tabular-nums`}
                 />
               </div>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
+        </div>
 
-          {/* Live Dual-PnL Preview Card */}
-          <div className="rounded-xl border border-slate-800 bg-slate-950 p-3.5">
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="p-2 rounded-lg bg-slate-900/90">
-                <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                  Pure Skill PnL
-                </div>
-                <div
-                  className={`text-sm font-bold font-mono mt-0.5 ${
-                    previewDual.rawNetPnl >= 0
-                      ? "text-emerald-400"
-                      : "text-rose-400"
-                  }`}
-                >
-                  {previewDual.rawNetPnl >= 0 ? "+" : ""}$
-                  {previewDual.rawNetPnl.toFixed(2)}
-                </div>
+        {/* Live Dual-PnL Reconciliation Box */}
+        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-md border border-slate-200 bg-white p-2">
+              <div className="text-[11px] font-medium text-slate-600">
+                Pure Skill PnL
               </div>
-
-              <div className="p-2 rounded-lg bg-slate-900/90">
-                <div className="text-[10px] uppercase tracking-wider text-amber-400/90">
-                  Ditanggung Voucher
-                </div>
-                <div className="text-sm font-bold font-mono text-amber-300 mt-0.5">
-                  +${previewDual.voucherAbsorbedLoss.toFixed(2)}
-                </div>
-              </div>
-
-              <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25">
-                <div className="text-[10px] uppercase tracking-wider text-emerald-300">
-                  Dampak Uang Asli
-                </div>
-                <div
-                  className={`text-sm font-bold font-mono mt-0.5 ${
-                    previewDual.realNetPnl >= 0
-                      ? "text-emerald-400"
-                      : "text-rose-400"
-                  }`}
-                >
-                  {previewDual.realNetPnl >= 0 ? "+" : ""}$
-                  {previewDual.realNetPnl.toFixed(2)}
-                </div>
+              <div
+                className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                  previewDual.rawNetPnl >= 0
+                    ? "text-emerald-700"
+                    : "text-red-700"
+                }`}
+              >
+                {previewDual.rawNetPnl >= 0 ? "+" : "-"}$
+                {Math.abs(previewDual.rawNetPnl).toFixed(2)}
               </div>
             </div>
 
-            <div className="mt-2.5 flex items-center justify-between">
-              <label className="inline-flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={manualOverride}
-                  onChange={(e) => setManualOverride(e.target.checked)}
-                  className="rounded border-slate-700 bg-slate-900"
-                />
-                <span>Override manual dampak Uang Asli (aturan CEX khusus)</span>
+            <div className="rounded-md border border-slate-200 bg-white p-2">
+              <div className="text-[11px] font-medium text-slate-600">
+                Tameng Voucher
+              </div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-[#B45309]">
+                +${previewDual.voucherAbsorbedLoss.toFixed(2)}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-[#99F6E4] bg-[#F0FDFA] p-2">
+              <div className="text-[11px] font-medium text-[#0F766E]">
+                Dampak Uang Asli
+              </div>
+              <div
+                className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                  previewDual.realNetPnl >= 0
+                    ? "text-emerald-700"
+                    : "text-red-700"
+                }`}
+              >
+                {previewDual.realNetPnl >= 0 ? "+" : "-"}$
+                {Math.abs(previewDual.realNetPnl).toFixed(2)}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <input
+                id="tr-manual-override"
+                type="checkbox"
+                checked={manualOverride}
+                onChange={(e) => setManualOverride(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+              />
+              <label
+                htmlFor="tr-manual-override"
+                className="cursor-pointer text-xs text-slate-600"
+              >
+                Override manual dampak Uang Asli
               </label>
-              {manualOverride ? (
+            </div>
+
+            {manualOverride ? (
+              <div>
+                <label htmlFor="tr-manual-val" className="sr-only">
+                  Nominal Real PnL Manual
+                </label>
                 <input
+                  id="tr-manual-val"
                   type="number"
                   step="any"
                   value={manualRealPnl}
                   onChange={(e) => setManualRealPnl(e.target.value)}
                   placeholder="Real PnL ($)"
-                  className="w-28 rounded-lg border border-emerald-500/40 bg-slate-900 px-2 py-1 text-xs text-white font-mono"
+                  className="w-28 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs tabular-nums text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                 />
-              ) : null}
-            </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Setup & Notes */}
+        <div>
+          <span className="block text-xs font-medium text-slate-700 mb-1.5">
+            Tag Strategi
+          </span>
+          <div className="flex flex-wrap gap-1.5 mb-2.5" role="group" aria-label="Tag strategi">
+            {COMMON_SETUP_TAGS.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                aria-pressed={setupTag === tag}
+                onClick={() => setSetupTag(setupTag === tag ? "" : tag)}
+                className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                  setupTag === tag
+                    ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {tag}
+              </button>
+            ))}
           </div>
 
-          {/* Setup Tags & Notes */}
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Tag Strategi / Setup
-            </label>
-            <div className="flex flex-wrap gap-1.5 mb-2">
-              {COMMON_SETUP_TAGS.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => setSetupTag(setupTag === tag ? "" : tag)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] border transition cursor-pointer ${
-                    setupTag === tag
-                      ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                      : "border-slate-800 bg-slate-950 text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {tag}
-                </button>
-              ))}
-            </div>
-            <textarea
-              rows={2}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Catatan eksekusi, alasan entry, atau syarat turnover voucher..."
-              className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500"
-            />
-          </div>
+          <label
+            htmlFor="tr-notes"
+            className="block text-xs font-medium text-slate-700 mb-1"
+          >
+            Catatan Jurnal
+          </label>
+          <textarea
+            id="tr-notes"
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Alasan entry, evaluasi eksekusi, atau syarat turnover voucher..."
+            className={INPUT_CLASS}
+          />
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-800 text-xs font-medium text-slate-300 hover:bg-slate-800"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={loading}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition cursor-pointer"
-            >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-              <span>Simpan ke Jurnal</span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={loading}
+            className="cursor-pointer inline-flex items-center gap-2 rounded-md bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+          >
+            {loading ? (
+              <Loader2
+                aria-hidden="true"
+                className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+              />
+            ) : null}
+            <span>Simpan ke Buku Besar</span>
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
   );
 }

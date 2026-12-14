@@ -2,14 +2,14 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "TradxxJ — Multi-CEX & Voucher Trading Journal",
+    name: "TradxxJ — Multi-CEX & Voucher Ledger",
     short_name: "TradxxJ",
     description:
-      "Jurnal trading crypto multi-CEX dengan pemisahan Real Wallet PnL vs Bonus Voucher / Trial Fund.",
+      "Buku besar jurnal trading crypto multi-CEX dengan pemisahan Real Wallet PnL vs Bonus Voucher.",
     start_url: "/",
     display: "standalone",
-    background_color: "#070b12",
-    theme_color: "#070b12",
+    background_color: "#F8FAFC",
+    theme_color: "#0F766E",
     orientation: "portrait-primary",
     icons: [
       {

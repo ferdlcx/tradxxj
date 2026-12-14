@@ -5,8 +5,11 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#070b12] flex items-center justify-center text-slate-400 text-sm">
-          Memuat halaman autentikasi...
+        <div
+          aria-busy="true"
+          className="min-h-dvh bg-[#F8FAFC] flex items-center justify-center text-slate-600 text-sm"
+        >
+          Memuat halaman akses...
         </div>
       }
     >
