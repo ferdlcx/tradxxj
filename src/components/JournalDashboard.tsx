@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { computeDashboardAnalytics } from "@/lib/pnl";
+import {
+  computeDashboardAnalytics,
+  computeDisciplineCounters,
+} from "@/lib/pnl";
 import { MARGIN_SOURCE_META } from "@/lib/exchanges";
 import type {
   Cashflow,
@@ -10,6 +13,7 @@ import type {
   CexAccount,
   MarginSource,
   Trade,
+  TradingPlan,
   Voucher,
 } from "@/lib/types";
 import { EquityChart } from "./EquityChart";
@@ -18,10 +22,16 @@ import { TradeModal } from "./TradeModal";
 import { CsvImportModal } from "./CsvImportModal";
 import { VoucherModal } from "./VoucherModal";
 import {
+  RiskTargetFullView,
+  TargetGuardrailStrip,
+} from "./RiskTargetWorkspace";
+import {
   LayoutDashboard,
   BookOpen,
   Ticket,
   Layers,
+  Target,
+  Download,
   Plus,
   RefreshCw,
   FileSpreadsheet,
@@ -42,9 +52,10 @@ interface JournalDashboardProps {
   initialVouchers: Voucher[];
   initialTrades: Trade[];
   initialCashflows: Cashflow[];
+  initialPlan: TradingPlan | null;
 }
 
-type ActiveTab = "overview" | "trades" | "vouchers" | "cex";
+type ActiveTab = "overview" | "target" | "trades" | "vouchers" | "cex";
 type SortField = "date" | "real_pnl" | "raw_pnl";
 type SortDir = "asc" | "desc";
 
@@ -61,6 +72,7 @@ export function JournalDashboard({
   initialVouchers,
   initialTrades,
   initialCashflows,
+  initialPlan,
 }: JournalDashboardProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -142,6 +154,17 @@ export function JournalDashboard({
       initialCashflows,
       selectedAccountId,
     ]
+  );
+
+  const disciplineCounters = useMemo(
+    () =>
+      computeDisciplineCounters({
+        trades: initialTrades,
+        totalRealEquity: analytics.totalRealEquity,
+        plan: initialPlan,
+        filterAccountId: selectedAccountId,
+      }),
+    [initialTrades, analytics.totalRealEquity, initialPlan, selectedAccountId]
   );
 
   // Total voucher capacity vs remaining for progress bar
@@ -407,11 +430,70 @@ export function JournalDashboard({
     }
   }
 
+  function handleExportCsv() {
+    if (sortedFilteredTrades.length === 0) return;
+    const headers = [
+      "closed_at",
+      "exchange",
+      "account_label",
+      "symbol",
+      "side",
+      "leverage",
+      "margin_source",
+      "gross_pnl",
+      "fee_total",
+      "raw_skill_pnl",
+      "voucher_shield",
+      "real_cash_pnl",
+      "setup_tag",
+      "notes",
+    ];
+    const escapeCell = (val: unknown) => {
+      const s = String(val ?? "");
+      if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+    const csvLines = [
+      headers.join(","),
+      ...sortedFilteredTrades.map((t) => {
+        const acc = accountMap.get(t.account_id);
+        return [
+          t.closed_at || t.opened_at,
+          acc?.exchange_name || "",
+          acc?.account_label || "",
+          t.symbol,
+          t.side,
+          t.leverage,
+          t.margin_source,
+          t.gross_pnl,
+          t.fee_total,
+          t.raw_net_pnl,
+          t.voucher_absorbed_loss,
+          t.real_net_pnl,
+          t.setup_tag || "",
+          t.notes || "",
+        ]
+          .map(escapeCell)
+          .join(",");
+      }),
+    ];
+    const blob = new Blob([csvLines.join("\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `tradxxj-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   const activeAccountObj =
     selectedAccountId !== "all" ? accountMap.get(selectedAccountId) : null;
 
   const TAB_LABELS: Record<ActiveTab, string> = {
     overview: "Ringkasan Ekuitas",
+    target: "Target & Kalkulator 1R",
     trades: "Buku Besar Transaksi",
     vouchers: "Inventori Voucher & Kas",
     cex: "Sumber CEX & API",
@@ -425,6 +507,7 @@ export function JournalDashboard({
       icon: typeof LayoutDashboard;
     }[] = [
       { id: "overview", label: "Overview", icon: LayoutDashboard },
+      { id: "target", label: "Target & Risk 1R", icon: Target },
       {
         id: "trades",
         label: "Jurnal Trade",
@@ -1218,6 +1301,12 @@ export function JournalDashboard({
                 </article>
               </section>
 
+              {/* Row 1.5: Weekly/Monthly Target & Daily -2R Guardrail Counter Strip */}
+              <TargetGuardrailStrip
+                counters={disciplineCounters}
+                onOpenRiskTab={() => setActiveTab("target")}
+              />
+
               {/* Row 2: Hero Chart (2fr) + CEX Contribution Ranking Panel (1fr) (dashboards.md §5 & §7) */}
               <section
                 aria-label="Analisis tren dan kontribusi exchange"
@@ -1388,6 +1477,18 @@ export function JournalDashboard({
             </div>
           ) : null}
 
+          {/* VIEW 1B: TARGET & 1R SIZING CALCULATOR WORKSPACE */}
+          {activeTab === "target" ? (
+            <RiskTargetFullView
+              counters={disciplineCounters}
+              initialPlan={initialPlan}
+              onPlanSaved={(msg) => {
+                setBannerMsg({ type: "ok", text: msg });
+                refreshData();
+              }}
+            />
+          ) : null}
+
           {/* VIEW 2: FULL LEDGER TABLE + FILTER TOOLBAR */}
           {activeTab === "trades" ? (
             <section
@@ -1440,6 +1541,15 @@ export function JournalDashboard({
                     placeholder="Cari kontrak (BTC, SOL...)"
                     className="flex-1 sm:w-52 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                   />
+                  <button
+                    type="button"
+                    disabled={sortedFilteredTrades.length === 0}
+                    onClick={handleExportCsv}
+                    className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                  >
+                    <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>Export CSV</span>
+                  </button>
                 </div>
               </div>
 

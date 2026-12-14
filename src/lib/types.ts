@@ -18,6 +18,63 @@ export type TradeSource = "manual" | "csv" | "api";
 export type MarketType = "spot" | "swap" | "future";
 export type CashflowType = "deposit" | "withdrawal" | "bonus_claim" | "transfer";
 
+export interface TradingPlan {
+  id?: string;
+  user_id?: string;
+  base_capital_override: number | null;
+  risk_per_trade_pct: number;
+  daily_max_loss_r: number;
+  weekly_target_pct: number;
+  monthly_target_pct: number;
+  weekly_target_usd_override: number | null;
+  monthly_target_usd_override: number | null;
+  maker_fee_pct: number;
+  taker_fee_pct: number;
+}
+
+export interface DisciplineCounters {
+  effectiveCapital: number;
+  isUsingFallbackCapital: boolean;
+  riskPerTradePct: number;
+  oneRUsd: number;
+  // Daily guardrail
+  dailyMaxLossR: number;
+  dailyMaxLossUsd: number;
+  todayRealPnl: number;
+  todayRawPnl: number;
+  todayTradeCount: number;
+  todayR: number;
+  dailyBufferRemainingUsd: number;
+  dailyLossUsedPct: number;
+  isDailyLockedOut: boolean;
+  // Weekly target (Mon-Sun)
+  weekRealPnl: number;
+  weekVoucherHarvest: number;
+  weekTradeCount: number;
+  weeklyTargetPct: number;
+  weeklyTargetUsd: number;
+  weeklyProgressPct: number;
+  weekCurrentR: number;
+  weeklyTargetR: number;
+  // Monthly target
+  monthRealPnl: number;
+  monthVoucherHarvest: number;
+  monthTradeCount: number;
+  monthlyTargetPct: number;
+  monthlyTargetUsd: number;
+  monthlyProgressPct: number;
+  monthCurrentR: number;
+  monthlyTargetR: number;
+  // Streaks, expectancy & fee drag
+  skillStreakType: "win" | "loss" | "none";
+  skillStreakCount: number;
+  realLossStreakCount: number;
+  totalFeesPaid: number;
+  feeDragPct: number;
+  expectancyRealUsd: number;
+  expectancyRealR: number;
+}
+
 export interface CexAccount {
   id: string;
   user_id: string;
@@ -133,7 +190,6 @@ export interface DashboardAnalytics {
   totalTrades: number;
   closedTrades: number;
   openTrades: number;
-  // Real wallet metrics
   totalRealNetPnl: number;
   totalRealEquity: number;
   realProfitFromVouchers: number;
@@ -141,17 +197,14 @@ export interface DashboardAnalytics {
   realWinRate: number;
   realProfitFactor: number;
   realMaxDrawdown: number;
-  // Pure trading skill metrics
   totalRawNetPnl: number;
   skillWinRate: number;
   skillProfitFactor: number;
   skillMaxDrawdown: number;
   avgSkillWin: number;
   avgSkillLoss: number;
-  // Active bonus inventory
   activeVoucherRemaining: number;
   expiringSoonVouchers: Voucher[];
-  // Breakdowns
   byAccount: ExchangeSummary[];
   equityCurve: EquityPoint[];
 }

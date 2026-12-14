@@ -1,7 +1,13 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { JournalDashboard } from "@/components/JournalDashboard";
-import type { Cashflow, CexAccount, Trade, Voucher } from "@/lib/types";
+import type {
+  Cashflow,
+  CexAccount,
+  Trade,
+  TradingPlan,
+  Voucher,
+} from "@/lib/types";
 
 const SAFE_ACCOUNT_COLUMNS =
   "id, user_id, exchange_id, exchange_name, account_label, color, real_balance_initial, voucher_balance_initial, default_margin_source, api_key_hint, default_market_type, last_synced_at, is_active, notes, created_at, updated_at";
@@ -16,8 +22,8 @@ export default async function HomePage() {
   }
 
   // Parallel server-side fetches (no waterfalls)
-  const [accountsRes, vouchersRes, tradesRes, cashflowsRes] = await Promise.all(
-    [
+  const [accountsRes, vouchersRes, tradesRes, cashflowsRes, planRes] =
+    await Promise.all([
       supabase
         .from("cex_accounts")
         .select(SAFE_ACCOUNT_COLUMNS)
@@ -36,16 +42,21 @@ export default async function HomePage() {
         .select("*")
         .order("occurred_at", { ascending: false })
         .limit(200),
-    ]
-  );
+      supabase
+        .from("trading_plans")
+        .select("*")
+        .eq("user_id", claims.sub)
+        .maybeSingle(),
+    ]);
 
   return (
     <JournalDashboard
-      userEmail={String(claims.email || "Trader")}
+      userEmail={String(claims.email || "Owner")}
       initialAccounts={(accountsRes.data ?? []) as CexAccount[]}
       initialVouchers={(vouchersRes.data ?? []) as Voucher[]}
       initialTrades={(tradesRes.data ?? []) as Trade[]}
       initialCashflows={(cashflowsRes.data ?? []) as Cashflow[]}
+      initialPlan={(planRes.data as TradingPlan | null) ?? null}
     />
   );
 }

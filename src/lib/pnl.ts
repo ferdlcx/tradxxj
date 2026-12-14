@@ -2,11 +2,13 @@ import type {
   Cashflow,
   CexAccount,
   DashboardAnalytics,
+  DisciplineCounters,
   EquityPoint,
   ExchangeSummary,
   MarginSource,
   Trade,
   TradeSide,
+  TradingPlan,
   Voucher,
 } from "./types";
 
@@ -15,9 +17,26 @@ function round4(val: number): number {
   return Math.round(val * 10000) / 10000;
 }
 
+function round2(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.round(val * 100) / 100;
+}
+
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
+
+export const DEFAULT_TRADING_PLAN: TradingPlan = {
+  base_capital_override: null,
+  risk_per_trade_pct: 3.5,
+  daily_max_loss_r: 2.0,
+  weekly_target_pct: 12.0,
+  monthly_target_pct: 40.0,
+  weekly_target_usd_override: null,
+  monthly_target_usd_override: null,
+  maker_fee_pct: 0.02,
+  taker_fee_pct: 0.055,
+};
 
 export function estimateGrossPnlFromPrices(params: {
   side: TradeSide;
@@ -27,7 +46,8 @@ export function estimateGrossPnlFromPrices(params: {
   marginTotal?: number | null;
   leverage?: number | null;
 }): number | null {
-  const { side, entryPrice, exitPrice, quantity, marginTotal, leverage } = params;
+  const { side, entryPrice, exitPrice, quantity, marginTotal, leverage } =
+    params;
   if (!entryPrice || !exitPrice || entryPrice <= 0 || exitPrice <= 0) {
     return null;
   }
@@ -65,14 +85,12 @@ export interface DualPnlResult {
   realNetPnl: number;
 }
 
-/**
- * Computes both:
- * 1) `rawNetPnl`: Pure trading skill PnL (grossPnl - feeTotal) regardless of margin source.
- * 2) `realNetPnl`: Actual out-of-pocket wallet cashflow impact after applying CEX voucher rules.
- */
 export function calculateDualPnl(input: DualPnlInput): DualPnlResult {
   const grossPnl = Number.isFinite(input.grossPnl) ? input.grossPnl : 0;
-  const feeTotal = Math.max(0, Number.isFinite(input.feeTotal) ? input.feeTotal : 0);
+  const feeTotal = Math.max(
+    0,
+    Number.isFinite(input.feeTotal) ? input.feeTotal : 0
+  );
   const marginReal = Math.max(0, input.marginReal ?? 0);
   const marginVoucher = Math.max(0, input.marginVoucher ?? 0);
   const profitWithdrawable = input.profitWithdrawable ?? true;
@@ -102,8 +120,6 @@ export function calculateDualPnl(input: DualPnlInput): DualPnlResult {
     case "trial_fund": {
       if (rawNetPnl < 0) {
         const absLoss = Math.abs(rawNetPnl);
-        // Pure trial fund (real margin = 0) absorbs 100% of negative PnL so real wallet loss is $0.
-        // If real margin was also posted, cap absorbed loss to voucher margin when specified.
         const absorbed =
           marginReal === 0 || marginVoucher === 0
             ? absLoss
@@ -242,7 +258,6 @@ export function computeDashboardAnalytics(params: {
   const closedTrades = filteredTrades.filter((t) => t.status === "closed");
   const openTradesCount = filteredTrades.length - closedTrades.length;
 
-  // Sort closed trades chronologically for equity curve & drawdown
   const chronological = [...closedTrades].sort((a, b) => {
     const ta = new Date(a.closed_at || a.opened_at).getTime();
     const tb = new Date(b.closed_at || b.opened_at).getTime();
@@ -303,7 +318,6 @@ export function computeDashboardAnalytics(params: {
     perAccountTrades.set(t.account_id, accList);
   }
 
-  // Equity curve points
   const equityCurve: EquityPoint[] = [];
   let runningReal = 0;
   let runningRaw = 0;
@@ -323,7 +337,6 @@ export function computeDashboardAnalytics(params: {
     });
   }
 
-  // Active voucher balance & expiring soon (within 7 days)
   const nowMs = Date.now();
   const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
   let activeVoucherRemaining = 0;
@@ -335,7 +348,10 @@ export function computeDashboardAnalytics(params: {
     if (v.status !== "active") continue;
     if (v.expires_at && new Date(v.expires_at).getTime() < nowMs) continue;
 
-    const rem = Math.max(0, (Number(v.amount) || 0) - (Number(v.used_amount) || 0));
+    const rem = Math.max(
+      0,
+      (Number(v.amount) || 0) - (Number(v.used_amount) || 0)
+    );
     activeVoucherRemaining += rem;
     voucherRemainingByAccount.set(
       v.account_id,
@@ -350,7 +366,6 @@ export function computeDashboardAnalytics(params: {
     }
   }
 
-  // Cashflow adjustments per account
   const cashflowDeltaByAccount = new Map<string, number>();
   for (let i = 0; i < filteredCashflows.length; i++) {
     const cf = filteredCashflows[i];
@@ -364,7 +379,6 @@ export function computeDashboardAnalytics(params: {
     }
   }
 
-  // Per-account breakdown
   let totalRealEquity = 0;
   const byAccount: ExchangeSummary[] = filteredAccounts.map((acc) => {
     const accTrades = perAccountTrades.get(acc.id) ?? [];
@@ -410,7 +424,9 @@ export function computeDashboardAnalytics(params: {
       voucherSaved: round4(accSaved),
       voucherHarvestedProfit: round4(accHarvested),
       currentRealEquity,
-      activeVoucherBalance: round4(trackedVoucher > 0 ? trackedVoucher : initialVoucher),
+      activeVoucherBalance: round4(
+        trackedVoucher > 0 ? trackedVoucher : initialVoucher
+      ),
       hasApi: Boolean(acc.api_key_hint),
       lastSyncedAt: acc.last_synced_at,
     };
@@ -441,5 +457,241 @@ export function computeDashboardAnalytics(params: {
     expiringSoonVouchers,
     byAccount,
     equityCurve,
+  };
+}
+
+/**
+ * Computes Weekly & Monthly target progress, Daily -2R circuit breaker,
+ * Win/Loss streaks, Expectancy in R, and CEX Fee Drag %.
+ */
+export function computeDisciplineCounters(params: {
+  trades: Trade[];
+  totalRealEquity: number;
+  plan?: TradingPlan | null;
+  filterAccountId?: string;
+}): DisciplineCounters {
+  const plan = params.plan ?? DEFAULT_TRADING_PLAN;
+  const filteredTrades = (
+    params.filterAccountId && params.filterAccountId !== "all"
+      ? params.trades.filter((t) => t.account_id === params.filterAccountId)
+      : params.trades
+  ).filter((t) => t.status === "closed");
+
+  const overrideCap =
+    plan.base_capital_override !== null &&
+    plan.base_capital_override !== undefined &&
+    Number(plan.base_capital_override) > 0
+      ? Number(plan.base_capital_override)
+      : null;
+
+  const isUsingFallbackCapital =
+    overrideCap === null && params.totalRealEquity <= 0;
+  const effectiveCapital =
+    overrideCap ?? (params.totalRealEquity > 0 ? params.totalRealEquity : 50);
+
+  const riskPerTradePct = Math.max(0.1, Number(plan.risk_per_trade_pct) || 3.5);
+  const oneRUsd = round2((effectiveCapital * riskPerTradePct) / 100);
+
+  const dailyMaxLossR = Math.max(0.5, Number(plan.daily_max_loss_r) || 2);
+  const dailyMaxLossUsd = round2(oneRUsd * dailyMaxLossR);
+
+  const weeklyTargetPct = Math.max(0, Number(plan.weekly_target_pct) || 12);
+  const weeklyTargetUsd =
+    plan.weekly_target_usd_override !== null &&
+    plan.weekly_target_usd_override !== undefined &&
+    Number(plan.weekly_target_usd_override) > 0
+      ? round2(Number(plan.weekly_target_usd_override))
+      : round2((effectiveCapital * weeklyTargetPct) / 100);
+
+  const monthlyTargetPct = Math.max(0, Number(plan.monthly_target_pct) || 40);
+  const monthlyTargetUsd =
+    plan.monthly_target_usd_override !== null &&
+    plan.monthly_target_usd_override !== undefined &&
+    Number(plan.monthly_target_usd_override) > 0
+      ? round2(Number(plan.monthly_target_usd_override))
+      : round2((effectiveCapital * monthlyTargetPct) / 100);
+
+  // Calendar boundaries in user's local timezone
+  const now = new Date();
+  const todayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  // ISO week start (Monday 00:00)
+  const dayOfWeek = now.getDay(); // 0=Sun, 1=Mon...
+  const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  const weekStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - diffToMonday,
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  const monthStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    1,
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  let todayRealPnl = 0;
+  let todayRawPnl = 0;
+  let todayTradeCount = 0;
+
+  let weekRealPnl = 0;
+  let weekVoucherHarvest = 0;
+  let weekTradeCount = 0;
+
+  let monthRealPnl = 0;
+  let monthVoucherHarvest = 0;
+  let monthTradeCount = 0;
+
+  let totalFeesPaid = 0;
+  let grossWinningPnl = 0;
+  let totalRealSum = 0;
+
+  // Sort newest first for streak calculation
+  const newestFirst = [...filteredTrades].sort(
+    (a, b) =>
+      new Date(b.closed_at || b.opened_at).getTime() -
+      new Date(a.closed_at || a.opened_at).getTime()
+  );
+
+  for (let i = 0; i < newestFirst.length; i++) {
+    const tr = newestFirst[i];
+    const ts = new Date(tr.closed_at || tr.opened_at).getTime();
+    const realPnl = Number(tr.real_net_pnl) || 0;
+    const rawPnl = Number(tr.raw_net_pnl) || 0;
+    const grossPnl = Number(tr.gross_pnl) || 0;
+    const fee = Math.max(0, Number(tr.fee_total) || 0);
+
+    totalRealSum += realPnl;
+    totalFeesPaid += fee;
+    if (grossPnl > 0) grossWinningPnl += grossPnl;
+
+    if (ts >= todayStart) {
+      todayRealPnl += realPnl;
+      todayRawPnl += rawPnl;
+      todayTradeCount++;
+    }
+    if (ts >= weekStart) {
+      weekRealPnl += realPnl;
+      if (tr.margin_source !== "real" && realPnl > 0) {
+        weekVoucherHarvest += realPnl;
+      }
+      weekTradeCount++;
+    }
+    if (ts >= monthStart) {
+      monthRealPnl += realPnl;
+      if (tr.margin_source !== "real" && realPnl > 0) {
+        monthVoucherHarvest += realPnl;
+      }
+      monthTradeCount++;
+    }
+  }
+
+  // Skill streak (raw_net_pnl)
+  let skillStreakType: "win" | "loss" | "none" = "none";
+  let skillStreakCount = 0;
+  for (let i = 0; i < newestFirst.length; i++) {
+    const rawPnl = Number(newestFirst[i].raw_net_pnl) || 0;
+    if (rawPnl === 0) continue;
+    const curType = rawPnl > 0 ? "win" : "loss";
+    if (skillStreakType === "none") {
+      skillStreakType = curType;
+      skillStreakCount = 1;
+    } else if (skillStreakType === curType) {
+      skillStreakCount++;
+    } else {
+      break;
+    }
+  }
+
+  // Consecutive real-money loss streak (for anti-revenge tilt warning)
+  let realLossStreakCount = 0;
+  for (let i = 0; i < newestFirst.length; i++) {
+    const rp = Number(newestFirst[i].real_net_pnl) || 0;
+    if (rp < 0) {
+      realLossStreakCount++;
+    } else if (rp > 0) {
+      break;
+    }
+  }
+
+  const todayR = oneRUsd > 0 ? round2(todayRealPnl / oneRUsd) : 0;
+  const dailyBufferRemainingUsd = round2(
+    Math.max(0, dailyMaxLossUsd + Math.min(0, todayRealPnl))
+  );
+  const dailyLossUsedPct =
+    dailyMaxLossUsd > 0 && todayRealPnl < 0
+      ? Math.min(100, Math.round((Math.abs(todayRealPnl) / dailyMaxLossUsd) * 100))
+      : 0;
+  const isDailyLockedOut =
+    dailyMaxLossUsd > 0 && todayRealPnl <= -dailyMaxLossUsd;
+
+  const weeklyProgressPct =
+    weeklyTargetUsd > 0
+      ? Math.round((weekRealPnl / weeklyTargetUsd) * 1000) / 10
+      : 0;
+  const monthlyProgressPct =
+    monthlyTargetUsd > 0
+      ? Math.round((monthRealPnl / monthlyTargetUsd) * 1000) / 10
+      : 0;
+
+  const expectancyRealUsd =
+    newestFirst.length > 0 ? round2(totalRealSum / newestFirst.length) : 0;
+
+  return {
+    effectiveCapital: round2(effectiveCapital),
+    isUsingFallbackCapital,
+    riskPerTradePct,
+    oneRUsd,
+    dailyMaxLossR,
+    dailyMaxLossUsd,
+    todayRealPnl: round2(todayRealPnl),
+    todayRawPnl: round2(todayRawPnl),
+    todayTradeCount,
+    todayR,
+    dailyBufferRemainingUsd,
+    dailyLossUsedPct,
+    isDailyLockedOut,
+    weekRealPnl: round2(weekRealPnl),
+    weekVoucherHarvest: round2(weekVoucherHarvest),
+    weekTradeCount,
+    weeklyTargetPct,
+    weeklyTargetUsd,
+    weeklyProgressPct,
+    weekCurrentR: oneRUsd > 0 ? round2(weekRealPnl / oneRUsd) : 0,
+    weeklyTargetR: oneRUsd > 0 ? round2(weeklyTargetUsd / oneRUsd) : 0,
+    monthRealPnl: round2(monthRealPnl),
+    monthVoucherHarvest: round2(monthVoucherHarvest),
+    monthTradeCount,
+    monthlyTargetPct,
+    monthlyTargetUsd,
+    monthlyProgressPct,
+    monthCurrentR: oneRUsd > 0 ? round2(monthRealPnl / oneRUsd) : 0,
+    monthlyTargetR: oneRUsd > 0 ? round2(monthlyTargetUsd / oneRUsd) : 0,
+    skillStreakType,
+    skillStreakCount,
+    realLossStreakCount,
+    totalFeesPaid: round2(totalFeesPaid),
+    feeDragPct:
+      grossWinningPnl > 0
+        ? Math.round((totalFeesPaid / grossWinningPnl) * 1000) / 10
+        : 0,
+    expectancyRealUsd,
+    expectancyRealR: oneRUsd > 0 ? round2(expectancyRealUsd / oneRUsd) : 0,
   };
 }
