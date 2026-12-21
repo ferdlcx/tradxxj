@@ -30,8 +30,20 @@ export async function PUT(request: Request) {
         50,
         Math.max(0.5, Number(body.dailyMaxLossR) || 2)
       ),
-      weekly_target_pct: Math.max(0, Number(body.weeklyTargetPct) || 12),
-      monthly_target_pct: Math.max(0, Number(body.monthlyTargetPct) || 40),
+      weekly_target_pct: Math.max(
+        0,
+        Number.isFinite(Number(body.weeklyTargetPct)) &&
+          Number(body.weeklyTargetPct) > 0
+          ? Number(body.weeklyTargetPct)
+          : 10.5
+      ),
+      monthly_target_pct: Math.max(
+        0,
+        Number.isFinite(Number(body.monthlyTargetPct)) &&
+          Number(body.monthlyTargetPct) > 0
+          ? Number(body.monthlyTargetPct)
+          : 45
+      ),
       weekly_target_usd_override:
         body.weeklyTargetUsdOverride !== null &&
         body.weeklyTargetUsdOverride !== undefined &&

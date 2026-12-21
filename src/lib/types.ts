@@ -32,21 +32,39 @@ export interface TradingPlan {
   taker_fee_pct: number;
 }
 
+export type TargetPeriodKey = "daily" | "weekly" | "monthly";
+
+export type TargetPeriodStatus =
+  | "achieved"
+  | "almost"
+  | "on_track"
+  | "idle"
+  | "deficit"
+  | "locked_out";
+
 export interface DisciplineCounters {
   effectiveCapital: number;
   isUsingFallbackCapital: boolean;
   riskPerTradePct: number;
   oneRUsd: number;
-  // Daily guardrail
+  // Daily target & guardrail
   dailyMaxLossR: number;
   dailyMaxLossUsd: number;
   todayRealPnl: number;
   todayRawPnl: number;
+  todayVoucherHarvest: number;
   todayTradeCount: number;
   todayR: number;
   dailyBufferRemainingUsd: number;
   dailyLossUsedPct: number;
   isDailyLockedOut: boolean;
+  dailyTargetPct: number;
+  dailyTargetUsd: number;
+  dailyProgressPct: number;
+  dailyTargetR: number;
+  dailyRemainingUsd: number;
+  dailySurplusUsd: number;
+  dailyStatus: TargetPeriodStatus;
   // Weekly target (Mon-Sun)
   weekRealPnl: number;
   weekVoucherHarvest: number;
@@ -56,6 +74,11 @@ export interface DisciplineCounters {
   weeklyProgressPct: number;
   weekCurrentR: number;
   weeklyTargetR: number;
+  weeklyRemainingUsd: number;
+  weeklySurplusUsd: number;
+  weekDaysLeft: number;
+  weeklyPacePerDayUsd: number;
+  weeklyStatus: TargetPeriodStatus;
   // Monthly target
   monthRealPnl: number;
   monthVoucherHarvest: number;
@@ -65,6 +88,11 @@ export interface DisciplineCounters {
   monthlyProgressPct: number;
   monthCurrentR: number;
   monthlyTargetR: number;
+  monthlyRemainingUsd: number;
+  monthlySurplusUsd: number;
+  monthDaysLeft: number;
+  monthlyPacePerDayUsd: number;
+  monthlyStatus: TargetPeriodStatus;
   // Streaks, expectancy & fee drag
   skillStreakType: "win" | "loss" | "none";
   skillStreakCount: number;

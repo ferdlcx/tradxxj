@@ -6,6 +6,8 @@ import type {
   EquityPoint,
   ExchangeSummary,
   MarginSource,
+  TargetPeriodKey,
+  TargetPeriodStatus,
   Trade,
   TradeSide,
   TradingPlan,
@@ -26,12 +28,53 @@ function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
+export const DAYS_PER_WEEK = 7;
+export const DAYS_PER_MONTH = 30;
+
+/**
+ * Automatically derives Daily (1d), Weekly (7d), and Monthly (30d) target values
+ * from whichever single period the user entered.
+ */
+export function deriveAutoTargets(
+  source: TargetPeriodKey,
+  rawValue: number
+): { daily: number; weekly: number; monthly: number } {
+  const safe = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
+  if (safe === 0) {
+    return { daily: 0, weekly: 0, monthly: 0 };
+  }
+  switch (source) {
+    case "daily":
+      return {
+        daily: safe,
+        weekly: safe * DAYS_PER_WEEK,
+        monthly: safe * DAYS_PER_MONTH,
+      };
+    case "weekly": {
+      const daily = safe / DAYS_PER_WEEK;
+      return {
+        daily,
+        weekly: safe,
+        monthly: daily * DAYS_PER_MONTH,
+      };
+    }
+    case "monthly": {
+      const daily = safe / DAYS_PER_MONTH;
+      return {
+        daily,
+        weekly: daily * DAYS_PER_WEEK,
+        monthly: safe,
+      };
+    }
+  }
+}
+
 export const DEFAULT_TRADING_PLAN: TradingPlan = {
   base_capital_override: null,
   risk_per_trade_pct: 3.5,
   daily_max_loss_r: 2.0,
-  weekly_target_pct: 12.0,
-  monthly_target_pct: 40.0,
+  weekly_target_pct: 10.5,
+  monthly_target_pct: 45.0,
   weekly_target_usd_override: null,
   monthly_target_usd_override: null,
   maker_fee_pct: 0.02,
@@ -460,8 +503,36 @@ export function computeDashboardAnalytics(params: {
   };
 }
 
+function resolvePeriodStatus(params: {
+  realPnl: number;
+  targetUsd: number;
+  progressPct: number;
+  tradeCount: number;
+  isLockedOut?: boolean;
+}): TargetPeriodStatus {
+  if (params.isLockedOut) return "locked_out";
+  const roundedPnl = round2(params.realPnl);
+  const roundedTarget = round2(params.targetUsd);
+  if (roundedTarget > 0 && roundedPnl >= roundedTarget) {
+    return "achieved";
+  }
+  if (roundedPnl < 0) return "deficit";
+  if (roundedPnl === 0 || params.tradeCount === 0) return "idle";
+  if (params.progressPct >= 75) return "almost";
+  return "on_track";
+}
+
+function computeProgressPct(realPnl: number, targetUsd: number): number {
+  const roundedPnl = round2(realPnl);
+  const roundedTarget = round2(targetUsd);
+  if (roundedTarget <= 0) return 0;
+  const raw = Math.round((roundedPnl / roundedTarget) * 1000) / 10;
+  if (roundedPnl < roundedTarget && raw >= 100) return 99.9;
+  return raw;
+}
+
 /**
- * Computes Weekly & Monthly target progress, Daily -2R circuit breaker,
+ * Computes Daily, Weekly & Monthly target progress & status, Daily -2R circuit breaker,
  * Win/Loss streaks, Expectancy in R, and CEX Fee Drag %.
  */
 export function computeDisciplineCounters(params: {
@@ -495,21 +566,35 @@ export function computeDisciplineCounters(params: {
   const dailyMaxLossR = Math.max(0.5, Number(plan.daily_max_loss_r) || 2);
   const dailyMaxLossUsd = round2(oneRUsd * dailyMaxLossR);
 
-  const weeklyTargetPct = Math.max(0, Number(plan.weekly_target_pct) || 12);
+  const rawWeeklyPct = Math.max(0, Number(plan.weekly_target_pct) || 10.5);
   const weeklyTargetUsd =
     plan.weekly_target_usd_override !== null &&
     plan.weekly_target_usd_override !== undefined &&
     Number(plan.weekly_target_usd_override) > 0
       ? round2(Number(plan.weekly_target_usd_override))
-      : round2((effectiveCapital * weeklyTargetPct) / 100);
+      : round2((effectiveCapital * rawWeeklyPct) / 100);
+  const weeklyTargetPct =
+    effectiveCapital > 0
+      ? round2((weeklyTargetUsd / effectiveCapital) * 100)
+      : round2(rawWeeklyPct);
 
-  const monthlyTargetPct = Math.max(0, Number(plan.monthly_target_pct) || 40);
+  const rawMonthlyPct = Math.max(0, Number(plan.monthly_target_pct) || 45);
   const monthlyTargetUsd =
     plan.monthly_target_usd_override !== null &&
     plan.monthly_target_usd_override !== undefined &&
     Number(plan.monthly_target_usd_override) > 0
       ? round2(Number(plan.monthly_target_usd_override))
-      : round2((effectiveCapital * monthlyTargetPct) / 100);
+      : round2((effectiveCapital * rawMonthlyPct) / 100);
+  const monthlyTargetPct =
+    effectiveCapital > 0
+      ? round2((monthlyTargetUsd / effectiveCapital) * 100)
+      : round2(rawMonthlyPct);
+
+  const dailyTargetUsd = round2(weeklyTargetUsd / DAYS_PER_WEEK);
+  const dailyTargetPct =
+    effectiveCapital > 0
+      ? round2((dailyTargetUsd / effectiveCapital) * 100)
+      : round2(weeklyTargetPct / DAYS_PER_WEEK);
 
   // Calendar boundaries in user's local timezone
   const now = new Date();
@@ -526,6 +611,9 @@ export function computeDisciplineCounters(params: {
   // ISO week start (Monday 00:00)
   const dayOfWeek = now.getDay(); // 0=Sun, 1=Mon...
   const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  const isoDay = dayOfWeek === 0 ? 7 : dayOfWeek; // 1=Mon .. 7=Sun
+  const weekDaysLeft = Math.max(1, 8 - isoDay);
+
   const weekStart = new Date(
     now.getFullYear(),
     now.getMonth(),
@@ -545,9 +633,16 @@ export function computeDisciplineCounters(params: {
     0,
     0
   ).getTime();
+  const daysInCurrentMonth = new Date(
+    now.getFullYear(),
+    now.getMonth() + 1,
+    0
+  ).getDate();
+  const monthDaysLeft = Math.max(1, daysInCurrentMonth - now.getDate() + 1);
 
   let todayRealPnl = 0;
   let todayRawPnl = 0;
+  let todayVoucherHarvest = 0;
   let todayTradeCount = 0;
 
   let weekRealPnl = 0;
@@ -584,6 +679,9 @@ export function computeDisciplineCounters(params: {
     if (ts >= todayStart) {
       todayRealPnl += realPnl;
       todayRawPnl += rawPnl;
+      if (tr.margin_source !== "real" && realPnl > 0) {
+        todayVoucherHarvest += realPnl;
+      }
       todayTradeCount++;
     }
     if (ts >= weekStart) {
@@ -630,25 +728,71 @@ export function computeDisciplineCounters(params: {
     }
   }
 
-  const todayR = oneRUsd > 0 ? round2(todayRealPnl / oneRUsd) : 0;
+  const roundedTodayPnl = round2(todayRealPnl);
+  const roundedWeekPnl = round2(weekRealPnl);
+  const roundedMonthPnl = round2(monthRealPnl);
+
+  const todayR = oneRUsd > 0 ? round2(roundedTodayPnl / oneRUsd) : 0;
   const dailyBufferRemainingUsd = round2(
-    Math.max(0, dailyMaxLossUsd + Math.min(0, todayRealPnl))
+    Math.max(0, dailyMaxLossUsd + Math.min(0, roundedTodayPnl))
   );
   const dailyLossUsedPct =
-    dailyMaxLossUsd > 0 && todayRealPnl < 0
-      ? Math.min(100, Math.round((Math.abs(todayRealPnl) / dailyMaxLossUsd) * 100))
+    dailyMaxLossUsd > 0 && roundedTodayPnl < 0
+      ? Math.min(
+          100,
+          Math.round((Math.abs(roundedTodayPnl) / dailyMaxLossUsd) * 100)
+        )
       : 0;
   const isDailyLockedOut =
-    dailyMaxLossUsd > 0 && todayRealPnl <= -dailyMaxLossUsd;
+    dailyMaxLossUsd > 0 && roundedTodayPnl <= -dailyMaxLossUsd;
 
-  const weeklyProgressPct =
-    weeklyTargetUsd > 0
-      ? Math.round((weekRealPnl / weeklyTargetUsd) * 1000) / 10
-      : 0;
-  const monthlyProgressPct =
-    monthlyTargetUsd > 0
-      ? Math.round((monthRealPnl / monthlyTargetUsd) * 1000) / 10
-      : 0;
+  const dailyProgressPct = computeProgressPct(roundedTodayPnl, dailyTargetUsd);
+  const weeklyProgressPct = computeProgressPct(roundedWeekPnl, weeklyTargetUsd);
+  const monthlyProgressPct = computeProgressPct(
+    roundedMonthPnl,
+    monthlyTargetUsd
+  );
+
+  const dailyRemainingUsd = round2(Math.max(0, dailyTargetUsd - roundedTodayPnl));
+  const dailySurplusUsd = round2(Math.max(0, roundedTodayPnl - dailyTargetUsd));
+
+  const weeklyRemainingUsd = round2(
+    Math.max(0, weeklyTargetUsd - roundedWeekPnl)
+  );
+  const weeklySurplusUsd = round2(
+    Math.max(0, roundedWeekPnl - weeklyTargetUsd)
+  );
+  const weeklyPacePerDayUsd = round2(weeklyRemainingUsd / weekDaysLeft);
+
+  const monthlyRemainingUsd = round2(
+    Math.max(0, monthlyTargetUsd - roundedMonthPnl)
+  );
+  const monthlySurplusUsd = round2(
+    Math.max(0, roundedMonthPnl - monthlyTargetUsd)
+  );
+  const monthlyPacePerDayUsd = round2(monthlyRemainingUsd / monthDaysLeft);
+
+  const dailyStatus = resolvePeriodStatus({
+    realPnl: roundedTodayPnl,
+    targetUsd: dailyTargetUsd,
+    progressPct: dailyProgressPct,
+    tradeCount: todayTradeCount,
+    isLockedOut: isDailyLockedOut,
+  });
+
+  const weeklyStatus = resolvePeriodStatus({
+    realPnl: roundedWeekPnl,
+    targetUsd: weeklyTargetUsd,
+    progressPct: weeklyProgressPct,
+    tradeCount: weekTradeCount,
+  });
+
+  const monthlyStatus = resolvePeriodStatus({
+    realPnl: roundedMonthPnl,
+    targetUsd: monthlyTargetUsd,
+    progressPct: monthlyProgressPct,
+    tradeCount: monthTradeCount,
+  });
 
   const expectancyRealUsd =
     newestFirst.length > 0 ? round2(totalRealSum / newestFirst.length) : 0;
@@ -660,29 +804,47 @@ export function computeDisciplineCounters(params: {
     oneRUsd,
     dailyMaxLossR,
     dailyMaxLossUsd,
-    todayRealPnl: round2(todayRealPnl),
+    todayRealPnl: roundedTodayPnl,
     todayRawPnl: round2(todayRawPnl),
+    todayVoucherHarvest: round2(todayVoucherHarvest),
     todayTradeCount,
     todayR,
     dailyBufferRemainingUsd,
     dailyLossUsedPct,
     isDailyLockedOut,
-    weekRealPnl: round2(weekRealPnl),
+    dailyTargetPct,
+    dailyTargetUsd,
+    dailyProgressPct,
+    dailyTargetR: oneRUsd > 0 ? round2(dailyTargetUsd / oneRUsd) : 0,
+    dailyRemainingUsd,
+    dailySurplusUsd,
+    dailyStatus,
+    weekRealPnl: roundedWeekPnl,
     weekVoucherHarvest: round2(weekVoucherHarvest),
     weekTradeCount,
     weeklyTargetPct,
     weeklyTargetUsd,
     weeklyProgressPct,
-    weekCurrentR: oneRUsd > 0 ? round2(weekRealPnl / oneRUsd) : 0,
+    weekCurrentR: oneRUsd > 0 ? round2(roundedWeekPnl / oneRUsd) : 0,
     weeklyTargetR: oneRUsd > 0 ? round2(weeklyTargetUsd / oneRUsd) : 0,
-    monthRealPnl: round2(monthRealPnl),
+    weeklyRemainingUsd,
+    weeklySurplusUsd,
+    weekDaysLeft,
+    weeklyPacePerDayUsd,
+    weeklyStatus,
+    monthRealPnl: roundedMonthPnl,
     monthVoucherHarvest: round2(monthVoucherHarvest),
     monthTradeCount,
     monthlyTargetPct,
     monthlyTargetUsd,
     monthlyProgressPct,
-    monthCurrentR: oneRUsd > 0 ? round2(monthRealPnl / oneRUsd) : 0,
+    monthCurrentR: oneRUsd > 0 ? round2(roundedMonthPnl / oneRUsd) : 0,
     monthlyTargetR: oneRUsd > 0 ? round2(monthlyTargetUsd / oneRUsd) : 0,
+    monthlyRemainingUsd,
+    monthlySurplusUsd,
+    monthDaysLeft,
+    monthlyPacePerDayUsd,
+    monthlyStatus,
     skillStreakType,
     skillStreakCount,
     realLossStreakCount,

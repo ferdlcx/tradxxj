@@ -82,6 +82,9 @@ export function JournalDashboard({
   const [marginFilter, setMarginFilter] = useState<"all" | "real" | "voucher">(
     "all"
   );
+  const [periodFilter, setPeriodFilter] = useState<
+    "all" | "today" | "week" | "month"
+  >("all");
   const [searchSymbol, setSearchSymbol] = useState("");
   const [sortField, setSortField] = useState<SortField>("date");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
@@ -219,6 +222,49 @@ export function JournalDashboard({
       return sortDir === "asc" ? cmp : -cmp;
     });
   }, [initialTrades, selectedAccountId, marginFilter, searchSymbol, sortField, sortDir]);
+
+  const journalTrades = useMemo(() => {
+    if (periodFilter === "all") return sortedFilteredTrades;
+    const now = new Date();
+    let cutoff = 0;
+    if (periodFilter === "today") {
+      cutoff = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        0,
+        0,
+        0,
+        0
+      ).getTime();
+    } else if (periodFilter === "week") {
+      const dayOfWeek = now.getDay();
+      const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+      cutoff = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() - diffToMonday,
+        0,
+        0,
+        0,
+        0
+      ).getTime();
+    } else if (periodFilter === "month") {
+      cutoff = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).getTime();
+    }
+    return sortedFilteredTrades.filter(
+      (t) => new Date(t.closed_at || t.opened_at).getTime() >= cutoff
+    );
+  }, [sortedFilteredTrades, periodFilter]);
+
+  const journalFilteredRealPnl = useMemo(
+    () =>
+      journalTrades.reduce(
+        (acc, t) => acc + (t.status === "closed" ? Number(t.real_net_pnl) || 0 : 0),
+        0
+      ),
+    [journalTrades]
+  );
 
   // Ambient sparkline path for hero KPI card (dashboards.md §7d)
   const sparklinePath = useMemo(() => {
@@ -431,7 +477,7 @@ export function JournalDashboard({
   }
 
   function handleExportCsv() {
-    if (sortedFilteredTrades.length === 0) return;
+    if (journalTrades.length === 0) return;
     const headers = [
       "closed_at",
       "exchange",
@@ -455,7 +501,7 @@ export function JournalDashboard({
     };
     const csvLines = [
       headers.join(","),
-      ...sortedFilteredTrades.map((t) => {
+      ...journalTrades.map((t) => {
         const acc = accountMap.get(t.account_id);
         return [
           t.closed_at || t.opened_at,
@@ -1480,6 +1526,7 @@ export function JournalDashboard({
           {/* VIEW 1B: TARGET & 1R SIZING CALCULATOR WORKSPACE */}
           {activeTab === "target" ? (
             <RiskTargetFullView
+              key={JSON.stringify(initialPlan)}
               counters={disciplineCounters}
               initialPlan={initialPlan}
               onPlanSaved={(msg) => {
@@ -1489,72 +1536,129 @@ export function JournalDashboard({
             />
           ) : null}
 
-          {/* VIEW 2: FULL LEDGER TABLE + FILTER TOOLBAR */}
+          {/* VIEW 2: FULL LEDGER TABLE + TARGET PROGRESS & STATUS UI */}
           {activeTab === "trades" ? (
-            <section
-              aria-label="Buku besar transaksi lengkap"
-              className="rounded-lg border border-slate-200 bg-white overflow-hidden"
-            >
-              {/* Filter Toolbar (dashboards.md §8) */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
-                <div
-                  role="tablist"
-                  aria-label="Filter tipe margin"
-                  className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5"
-                >
-                  {(
-                    [
-                      { id: "all", label: "Semua Margin" },
-                      { id: "real", label: "Uang Asli" },
-                      { id: "voucher", label: "Voucher / Bonus" },
-                    ] as const
-                  ).map((f) => {
-                    const selected = marginFilter === f.id;
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        onClick={() => setMarginFilter(f.id)}
-                        className={`cursor-pointer rounded-sm px-3 py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                          selected
-                            ? "bg-white text-slate-900 shadow-xs"
-                            : "text-slate-600 hover:text-slate-900"
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    );
-                  })}
+            <div className="space-y-6">
+              {/* Target Progress & Status UI directly inside Jurnal Trade */}
+              <TargetGuardrailStrip
+                counters={disciplineCounters}
+                onOpenRiskTab={() => setActiveTab("target")}
+              />
+
+              <section
+                aria-label="Buku besar transaksi lengkap"
+                className="rounded-lg border border-slate-200 bg-white overflow-hidden"
+              >
+                {/* Filter Toolbar (dashboards.md §8) */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Period filter matching Harian / Mingguan / Bulanan targets */}
+                    <div
+                      role="tablist"
+                      aria-label="Filter periode jurnal"
+                      className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5"
+                    >
+                      {(
+                        [
+                          { id: "all", label: "Semua" },
+                          { id: "today", label: "Hari Ini" },
+                          { id: "week", label: "Minggu Ini" },
+                          { id: "month", label: "Bulan Ini" },
+                        ] as const
+                      ).map((p) => {
+                        const selected = periodFilter === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={selected}
+                            onClick={() => setPeriodFilter(p.id)}
+                            className={`cursor-pointer rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                              selected
+                                ? "bg-white text-slate-900 shadow-xs"
+                                : "text-slate-600 hover:text-slate-900"
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      role="tablist"
+                      aria-label="Filter tipe margin"
+                      className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5"
+                    >
+                      {(
+                        [
+                          { id: "all", label: "Semua Margin" },
+                          { id: "real", label: "Uang Asli" },
+                          { id: "voucher", label: "Voucher / Bonus" },
+                        ] as const
+                      ).map((f) => {
+                        const selected = marginFilter === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={selected}
+                            onClick={() => setMarginFilter(f.id)}
+                            className={`cursor-pointer rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                              selected
+                                ? "bg-white text-slate-900 shadow-xs"
+                                : "text-slate-600 hover:text-slate-900"
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <span
+                      className={`rounded-sm px-2 py-1 text-xs font-semibold tabular-nums ring-1 ring-inset ${
+                        journalFilteredRealPnl > 0
+                          ? "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
+                          : journalFilteredRealPnl < 0
+                            ? "bg-red-50 text-red-700 ring-red-600/20"
+                            : "bg-slate-100 text-slate-700 ring-slate-500/20"
+                      }`}
+                    >
+                      {journalTrades.length} trade:{" "}
+                      {fmtUsd(journalFilteredRealPnl)}
+                    </span>
+
+                    <label htmlFor="filter-symbol-search" className="sr-only">
+                      Cari simbol kontrak
+                    </label>
+                    <input
+                      id="filter-symbol-search"
+                      type="search"
+                      value={searchSymbol}
+                      onChange={(e) => setSearchSymbol(e.target.value)}
+                      placeholder="Cari kontrak (BTC, SOL...)"
+                      className="flex-1 sm:w-48 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                    />
+                    <button
+                      type="button"
+                      disabled={journalTrades.length === 0}
+                      onClick={handleExportCsv}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                    >
+                      <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>Export CSV</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <label htmlFor="filter-symbol-search" className="sr-only">
-                    Cari simbol kontrak
-                  </label>
-                  <input
-                    id="filter-symbol-search"
-                    type="search"
-                    value={searchSymbol}
-                    onChange={(e) => setSearchSymbol(e.target.value)}
-                    placeholder="Cari kontrak (BTC, SOL...)"
-                    className="flex-1 sm:w-52 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                  />
-                  <button
-                    type="button"
-                    disabled={sortedFilteredTrades.length === 0}
-                    onClick={handleExportCsv}
-                    className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                  >
-                    <Download aria-hidden="true" className="h-3.5 w-3.5" />
-                    <span>Export CSV</span>
-                  </button>
-                </div>
-              </div>
-
-              {renderTradesTable(sortedFilteredTrades)}
-            </section>
+                {renderTradesTable(journalTrades)}
+              </section>
+            </div>
           ) : null}
 
           {/* VIEW 3: VOUCHER INVENTORY & REAL CASHFLOW LEDGER */}

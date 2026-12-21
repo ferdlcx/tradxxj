@@ -1,9 +1,27 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { DEFAULT_TRADING_PLAN } from "@/lib/pnl";
-import type { DisciplineCounters, TradingPlan } from "@/lib/types";
-import { AlertTriangle, Calculator, Check, Loader2, ShieldAlert } from "lucide-react";
+import {
+  DAYS_PER_WEEK,
+  DEFAULT_TRADING_PLAN,
+  deriveAutoTargets,
+} from "@/lib/pnl";
+import type {
+  DisciplineCounters,
+  TargetPeriodKey,
+  TargetPeriodStatus,
+  TradingPlan,
+} from "@/lib/types";
+import {
+  AlertTriangle,
+  Calculator,
+  Check,
+  CheckCircle2,
+  Loader2,
+  ShieldAlert,
+  Sparkles,
+  Target,
+} from "lucide-react";
 
 function fmtUsd(val: number, withPlus = true): string {
   const sign = val > 0 ? (withPlus ? "+" : "") : val < 0 ? "-" : "";
@@ -13,43 +31,104 @@ function fmtUsd(val: number, withPlus = true): string {
   })}`;
 }
 
+function fmtInputNumber(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return "";
+  return String(Math.round(val * 100) / 100);
+}
+
+function getStatusMeta(status: TargetPeriodStatus, tradeCount: number): {
+  label: string;
+  badgeClass: string;
+  barClass: string;
+} {
+  switch (status) {
+    case "achieved":
+      return {
+        label: "Target Tercapai",
+        badgeClass: "bg-emerald-50 text-emerald-700 ring-emerald-600/25",
+        barClass: "bg-emerald-600",
+      };
+    case "almost":
+      return {
+        label: "Hampir Tercapai",
+        badgeClass: "bg-[#F0FDFA] text-[#0F766E] ring-[#0F766E]/30",
+        barClass: "bg-[#0F766E]",
+      };
+    case "on_track":
+      return {
+        label: "On Track",
+        badgeClass: "bg-[#F0FDFA] text-[#0F766E] ring-[#0F766E]/20",
+        barClass: "bg-[#0F766E]",
+      };
+    case "locked_out":
+      return {
+        label: "Stop Loss Harian",
+        badgeClass: "bg-red-50 text-red-700 ring-red-600/25",
+        barClass: "bg-red-600",
+      };
+    case "deficit":
+      return {
+        label: "Defisit",
+        badgeClass: "bg-amber-50 text-[#B45309] ring-amber-600/25",
+        barClass: "bg-[#B45309]",
+      };
+    case "idle":
+    default:
+      return {
+        label: tradeCount === 0 ? "Belum Mulai" : "Impas ($0)",
+        badgeClass: "bg-slate-100 text-slate-600 ring-slate-500/20",
+        barClass: "bg-slate-300",
+      };
+  }
+}
+
 const INPUT_CLASS =
   "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1";
 
 interface TargetGuardrailStripProps {
   counters: DisciplineCounters;
-  onOpenRiskTab: () => void;
+  onOpenRiskTab?: () => void;
 }
 
 export function TargetGuardrailStrip({
   counters,
   onOpenRiskTab,
 }: TargetGuardrailStripProps) {
-  const weekClampedPct = Math.max(
-    0,
-    Math.min(100, Math.round(counters.weeklyProgressPct))
-  );
-  const monthClampedPct = Math.max(
-    0,
-    Math.min(100, Math.round(counters.monthlyProgressPct))
+  const dailyMeta = getStatusMeta(counters.dailyStatus, counters.todayTradeCount);
+  const weeklyMeta = getStatusMeta(counters.weeklyStatus, counters.weekTradeCount);
+  const monthlyMeta = getStatusMeta(
+    counters.monthlyStatus,
+    counters.monthTradeCount
   );
 
-  const weekStatusText =
-    counters.weeklyProgressPct >= 100
-      ? "Target tercapai"
-      : counters.weekRealPnl < 0
-        ? "Defisit minggu ini"
-        : "On track";
+  const dailyBarPct =
+    counters.dailyStatus === "locked_out"
+      ? 100
+      : counters.dailyStatus === "deficit"
+        ? Math.max(10, counters.dailyLossUsedPct)
+        : Math.max(0, Math.min(100, Math.round(counters.dailyProgressPct)));
 
-  const monthStatusText =
-    counters.monthlyProgressPct >= 100
-      ? "Target tercapai"
-      : counters.monthRealPnl < 0
-        ? "Defisit bulan ini"
-        : "On track";
+  const weekBarPct =
+    counters.weeklyStatus === "deficit"
+      ? 12
+      : Math.max(0, Math.min(100, Math.round(counters.weeklyProgressPct)));
+
+  const monthBarPct =
+    counters.monthlyStatus === "deficit"
+      ? 12
+      : Math.max(0, Math.min(100, Math.round(counters.monthlyProgressPct)));
+
+  const achievedCount = [
+    counters.dailyStatus,
+    counters.weeklyStatus,
+    counters.monthlyStatus,
+  ].filter((s) => s === "achieved").length;
 
   return (
-    <section aria-label="Target periodik dan batas risiko harian" className="space-y-3">
+    <section
+      aria-label="Progress dan status target harian, mingguan, dan bulanan"
+      className="space-y-3"
+    >
       {/* Circuit-breaker lockout alert if daily -2R loss limit is breached */}
       {counters.isDailyLockedOut ? (
         <div
@@ -94,18 +173,41 @@ export function TargetGuardrailStrip({
         </div>
       ) : null}
 
-      {/* Unified 3-Column Discipline Bar Card */}
+      {/* Unified 3-Period Target Progress & Status Card */}
       <div className="rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-display font-semibold text-slate-900">
-              Counter Target &amp; Disiplin Risiko
+            <span className="inline-flex items-center gap-1.5 font-display font-semibold text-slate-900">
+              <Target aria-hidden="true" className="h-3.5 w-3.5 text-[#0F766E]" />
+              <span>Progress &amp; Status Target</span>
             </span>
+
             <span className="rounded-sm bg-[#F0FDFA] px-2 py-0.5 font-medium tabular-nums text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
               1R = ${counters.oneRUsd.toFixed(2)} ({counters.riskPerTradePct}% dr{" "}
               {counters.isUsingFallbackCapital ? "Ref " : ""}$
               {counters.effectiveCapital.toFixed(0)})
             </span>
+
+            <span
+              className={`rounded-sm px-2 py-0.5 font-medium tabular-nums ring-1 ring-inset ${
+                counters.isDailyLockedOut
+                  ? "bg-red-50 text-red-700 ring-red-600/20"
+                  : counters.dailyLossUsedPct >= 50
+                    ? "bg-amber-50 text-[#B45309] ring-amber-600/20"
+                    : "bg-slate-100 text-slate-700 ring-slate-500/20"
+              }`}
+            >
+              Stop Harian -{counters.dailyMaxLossR}R: Buffer $
+              {counters.dailyBufferRemainingUsd.toFixed(2)}
+            </span>
+
+            {achievedCount > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-sm bg-emerald-50 px-2 py-0.5 font-medium tabular-nums text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+                <span>{achievedCount}/3 Target Tercapai</span>
+              </span>
+            ) : null}
+
             {counters.skillStreakCount > 0 ? (
               <span
                 className={`rounded-sm px-2 py-0.5 font-medium tabular-nums ring-1 ring-inset ${
@@ -118,6 +220,7 @@ export function TargetGuardrailStrip({
                 {counters.skillStreakType === "win" ? "W ↑" : "L ↓"}
               </span>
             ) : null}
+
             {counters.totalFeesPaid > 0 ? (
               <span
                 className={`rounded-sm px-2 py-0.5 font-medium tabular-nums ring-1 ring-inset ${
@@ -126,147 +229,250 @@ export function TargetGuardrailStrip({
                     : "bg-slate-100 text-slate-700 ring-slate-500/20"
                 }`}
               >
-                Fee Terbayar: ${counters.totalFeesPaid.toFixed(2)} (
-                {counters.feeDragPct}% Gross Win)
+                Fee: ${counters.totalFeesPaid.toFixed(2)} ({counters.feeDragPct}%)
               </span>
             ) : null}
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenRiskTab}
-            className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
-          >
-            <Calculator aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>Kalkulator 1R &amp; Atur Target →</span>
-          </button>
+          {onOpenRiskTab ? (
+            <button
+              type="button"
+              onClick={onOpenRiskTab}
+              className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
+            >
+              <Calculator aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>Atur Target Otomatis &amp; 1R →</span>
+            </button>
+          ) : null}
         </div>
 
         <div className="grid grid-cols-1 divide-y divide-slate-100 md:grid-cols-3 md:divide-x md:divide-y-0">
-          {/* Track 1: Daily Guardrail */}
-          <div className="px-5 py-3.5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-600">
-                Hari Ini ({counters.todayTradeCount} trade)
+          {/* Track 1: Daily Target & Status */}
+          <div className="px-5 py-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-700">
+                Harian{" "}
+                <span className="font-normal text-slate-500 tabular-nums">
+                  ({counters.todayTradeCount} trade)
+                </span>
               </span>
               <span
-                className={`font-semibold tabular-nums ${
-                  counters.todayRealPnl > 0
-                    ? "text-emerald-700"
-                    : counters.todayRealPnl < 0
-                      ? "text-red-700"
-                      : "text-slate-900"
-                }`}
+                className={`inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${dailyMeta.badgeClass}`}
               >
-                {fmtUsd(counters.todayRealPnl)} ({counters.todayR > 0 ? "+" : ""}
-                {counters.todayR}R)
+                {dailyMeta.label}
               </span>
             </div>
+
+            <div className="flex items-baseline justify-between gap-2 tabular-nums">
+              <div className="text-sm font-semibold">
+                <span
+                  className={
+                    counters.todayRealPnl > 0
+                      ? "text-emerald-700"
+                      : counters.todayRealPnl < 0
+                        ? "text-red-700"
+                        : "text-slate-900"
+                  }
+                >
+                  {fmtUsd(counters.todayRealPnl)}
+                </span>{" "}
+                <span className="text-xs font-normal text-slate-500">
+                  / ${counters.dailyTargetUsd.toFixed(2)}
+                </span>
+              </div>
+              <span className="text-xs font-semibold text-slate-700">
+                {counters.dailyProgressPct}%
+              </span>
+            </div>
+
             <div
               className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
               role="progressbar"
-              aria-valuenow={100 - counters.dailyLossUsedPct}
+              aria-valuenow={Math.max(
+                0,
+                Math.min(100, Math.round(counters.dailyProgressPct))
+              )}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-label={`Sisa batas aman harian ${100 - counters.dailyLossUsedPct}%`}
+              aria-label={`Progres target harian ${counters.dailyProgressPct}%`}
             >
               <div
-                className={`h-full rounded-full ${
-                  counters.isDailyLockedOut
-                    ? "bg-red-600"
-                    : counters.dailyLossUsedPct >= 50
-                      ? "bg-[#B45309]"
-                      : "bg-[#0F766E]"
-                }`}
-                style={{ width: `${Math.max(4, 100 - counters.dailyLossUsedPct)}%` }}
+                className={`h-full rounded-full transition-all duration-200 motion-reduce:transition-none ${dailyMeta.barClass}`}
+                style={{ width: `${dailyBarPct}%` }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-600">
+
+            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
+              {counters.dailyStatus === "achieved" ? (
+                <span className="font-medium text-emerald-700">
+                  Surplus +{fmtUsd(counters.dailySurplusUsd, false)}
+                </span>
+              ) : (
+                <span>
+                  Kurang {fmtUsd(counters.dailyRemainingUsd, false)} ke target
+                </span>
+              )}
               <span>
-                Batas Stop: -{counters.dailyMaxLossR}R (-$
-                {counters.dailyMaxLossUsd.toFixed(2)})
-              </span>
-              <span>
-                Buffer: ${counters.dailyBufferRemainingUsd.toFixed(2)}
+                {counters.todayR > 0 ? "+" : ""}
+                {counters.todayR}R / +{counters.dailyTargetR}R (
+                {counters.dailyTargetPct}%)
               </span>
             </div>
           </div>
 
-          {/* Track 2: Weekly Target */}
-          <div className="px-5 py-3.5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-600">
-                Minggu Ini ({weekStatusText})
+          {/* Track 2: Weekly Target & Status */}
+          <div className="px-5 py-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-700">
+                Mingguan{" "}
+                <span className="font-normal text-slate-500 tabular-nums">
+                  ({counters.weekTradeCount} trade)
+                </span>
               </span>
-              <span className="font-semibold tabular-nums text-slate-900">
-                {fmtUsd(counters.weekRealPnl)} / $
-                {counters.weeklyTargetUsd.toFixed(2)}
+              <span
+                className={`inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${weeklyMeta.badgeClass}`}
+              >
+                {weeklyMeta.label}
               </span>
             </div>
+
+            <div className="flex items-baseline justify-between gap-2 tabular-nums">
+              <div className="text-sm font-semibold">
+                <span
+                  className={
+                    counters.weekRealPnl > 0
+                      ? "text-emerald-700"
+                      : counters.weekRealPnl < 0
+                        ? "text-red-700"
+                        : "text-slate-900"
+                  }
+                >
+                  {fmtUsd(counters.weekRealPnl)}
+                </span>{" "}
+                <span className="text-xs font-normal text-slate-500">
+                  / ${counters.weeklyTargetUsd.toFixed(2)}
+                </span>
+              </div>
+              <span className="text-xs font-semibold text-slate-700">
+                {counters.weeklyProgressPct}%
+              </span>
+            </div>
+
             <div
               className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
               role="progressbar"
-              aria-valuenow={weekClampedPct}
+              aria-valuenow={Math.max(
+                0,
+                Math.min(100, Math.round(counters.weeklyProgressPct))
+              )}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-label={`Progres target mingguan ${counters.weeklyProgressPct}%`}
             >
               <div
-                className={`h-full rounded-full ${
-                  counters.weekRealPnl < 0 ? "bg-red-600" : "bg-[#0F766E]"
-                }`}
-                style={{ width: `${weekClampedPct}%` }}
+                className={`h-full rounded-full transition-all duration-200 motion-reduce:transition-none ${weeklyMeta.barClass}`}
+                style={{ width: `${weekBarPct}%` }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-600">
-              <span>
-                {counters.weeklyProgressPct}% ({counters.weekCurrentR > 0 ? "+" : ""}
-                {counters.weekCurrentR}R / +{counters.weeklyTargetR}R)
-              </span>
-              {counters.weekVoucherHarvest > 0 ? (
-                <span className="text-emerald-700">
-                  Voucher +{fmtUsd(counters.weekVoucherHarvest, false)}
+
+            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
+              {counters.weeklyStatus === "achieved" ? (
+                <span className="font-medium text-emerald-700">
+                  Surplus +{fmtUsd(counters.weeklySurplusUsd, false)}
                 </span>
               ) : (
-                <span>Target {counters.weeklyTargetPct}%/mgg</span>
+                <span>
+                  Kurang {fmtUsd(counters.weeklyRemainingUsd, false)}
+                </span>
+              )}
+              {counters.weeklyRemainingUsd > 0 ? (
+                <span>
+                  Pace ~${counters.weeklyPacePerDayUsd.toFixed(2)}/hr (
+                  {counters.weekDaysLeft} hr sisa)
+                </span>
+              ) : (
+                <span>
+                  +{counters.weekCurrentR}R ({counters.weeklyTargetPct}%/mgg)
+                </span>
               )}
             </div>
           </div>
 
-          {/* Track 3: Monthly Target */}
-          <div className="px-5 py-3.5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-600">
-                Bulan Ini ({monthStatusText})
+          {/* Track 3: Monthly Target & Status */}
+          <div className="px-5 py-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-700">
+                Bulanan{" "}
+                <span className="font-normal text-slate-500 tabular-nums">
+                  ({counters.monthTradeCount} trade)
+                </span>
               </span>
-              <span className="font-semibold tabular-nums text-slate-900">
-                {fmtUsd(counters.monthRealPnl)} / $
-                {counters.monthlyTargetUsd.toFixed(2)}
+              <span
+                className={`inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${monthlyMeta.badgeClass}`}
+              >
+                {monthlyMeta.label}
               </span>
             </div>
+
+            <div className="flex items-baseline justify-between gap-2 tabular-nums">
+              <div className="text-sm font-semibold">
+                <span
+                  className={
+                    counters.monthRealPnl > 0
+                      ? "text-emerald-700"
+                      : counters.monthRealPnl < 0
+                        ? "text-red-700"
+                        : "text-slate-900"
+                  }
+                >
+                  {fmtUsd(counters.monthRealPnl)}
+                </span>{" "}
+                <span className="text-xs font-normal text-slate-500">
+                  / ${counters.monthlyTargetUsd.toFixed(2)}
+                </span>
+              </div>
+              <span className="text-xs font-semibold text-slate-700">
+                {counters.monthlyProgressPct}%
+              </span>
+            </div>
+
             <div
               className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
               role="progressbar"
-              aria-valuenow={monthClampedPct}
+              aria-valuenow={Math.max(
+                0,
+                Math.min(100, Math.round(counters.monthlyProgressPct))
+              )}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-label={`Progres target bulanan ${counters.monthlyProgressPct}%`}
             >
               <div
-                className={`h-full rounded-full ${
-                  counters.monthRealPnl < 0 ? "bg-red-600" : "bg-[#0F766E]"
-                }`}
-                style={{ width: `${monthClampedPct}%` }}
+                className={`h-full rounded-full transition-all duration-200 motion-reduce:transition-none ${monthlyMeta.barClass}`}
+                style={{ width: `${monthBarPct}%` }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-600">
-              <span>
-                {counters.monthlyProgressPct}% ({counters.monthCurrentR > 0 ? "+" : ""}
-                {counters.monthCurrentR}R / +{counters.monthlyTargetR}R)
-              </span>
-              <span>
-                Expectancy: {fmtUsd(counters.expectancyRealUsd)}/trade
-              </span>
+
+            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
+              {counters.monthlyStatus === "achieved" ? (
+                <span className="font-medium text-emerald-700">
+                  Surplus +{fmtUsd(counters.monthlySurplusUsd, false)}
+                </span>
+              ) : (
+                <span>
+                  Kurang {fmtUsd(counters.monthlyRemainingUsd, false)}
+                </span>
+              )}
+              {counters.monthlyRemainingUsd > 0 ? (
+                <span>
+                  Pace ~${counters.monthlyPacePerDayUsd.toFixed(2)}/hr (
+                  {counters.monthDaysLeft} hr sisa)
+                </span>
+              ) : (
+                <span>
+                  +{counters.monthCurrentR}R ({counters.monthlyTargetPct}%/bln)
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -288,6 +494,22 @@ export function RiskTargetFullView({
 }: RiskTargetFullViewProps) {
   const plan = initialPlan ?? DEFAULT_TRADING_PLAN;
 
+  const hasInitialUsdOverride =
+    (plan.weekly_target_usd_override !== null &&
+      plan.weekly_target_usd_override !== undefined &&
+      Number(plan.weekly_target_usd_override) > 0) ||
+    (plan.monthly_target_usd_override !== null &&
+      plan.monthly_target_usd_override !== undefined &&
+      Number(plan.monthly_target_usd_override) > 0);
+
+  const initialSeedWeekly = hasInitialUsdOverride
+    ? Number(plan.weekly_target_usd_override) > 0
+      ? Number(plan.weekly_target_usd_override)
+      : (Number(plan.monthly_target_usd_override) / 30) * DAYS_PER_WEEK
+    : Number(plan.weekly_target_pct) || 10.5;
+
+  const initialDerived = deriveAutoTargets("weekly", initialSeedWeekly);
+
   // Plan editor state
   const [baseCapOverride, setBaseCapOverride] = useState(
     plan.base_capital_override !== null && plan.base_capital_override !== undefined
@@ -296,20 +518,29 @@ export function RiskTargetFullView({
   );
   const [riskPct, setRiskPct] = useState(String(plan.risk_per_trade_pct));
   const [dailyMaxR, setDailyMaxR] = useState(String(plan.daily_max_loss_r));
-  const [weeklyPct, setWeeklyPct] = useState(String(plan.weekly_target_pct));
-  const [monthlyPct, setMonthlyPct] = useState(String(plan.monthly_target_pct));
-  const [weeklyUsdOverride, setWeeklyUsdOverride] = useState(
-    plan.weekly_target_usd_override !== null &&
-      plan.weekly_target_usd_override !== undefined
-      ? String(plan.weekly_target_usd_override)
-      : ""
+
+  // Auto-synced Target Unit ($ USDT vs % Modal) & 3 linked inputs
+  const [targetUnit, setTargetUnit] = useState<"usd" | "pct">(
+    hasInitialUsdOverride ? "usd" : "pct"
   );
-  const [monthlyUsdOverride, setMonthlyUsdOverride] = useState(
-    plan.monthly_target_usd_override !== null &&
-      plan.monthly_target_usd_override !== undefined
-      ? String(plan.monthly_target_usd_override)
-      : ""
+  const [activePeriodSource, setActivePeriodSource] =
+    useState<TargetPeriodKey>("monthly");
+  const [dailyTargetInput, setDailyTargetInput] = useState(
+    fmtInputNumber(initialDerived.daily)
   );
+  const [weeklyTargetInput, setWeeklyTargetInput] = useState(
+    fmtInputNumber(initialDerived.weekly)
+  );
+  const [monthlyTargetInput, setMonthlyTargetInput] = useState(
+    fmtInputNumber(
+      hasInitialUsdOverride && Number(plan.monthly_target_usd_override) > 0
+        ? Number(plan.monthly_target_usd_override)
+        : !hasInitialUsdOverride && Number(plan.monthly_target_pct) > 0
+          ? Number(plan.monthly_target_pct)
+          : initialDerived.monthly
+    )
+  );
+
   const [makerFeePct, setMakerFeePct] = useState(String(plan.maker_fee_pct));
   const [takerFeePct, setTakerFeePct] = useState(String(plan.taker_fee_pct));
   const [saving, setSaving] = useState(false);
@@ -335,6 +566,105 @@ export function RiskTargetFullView({
 
   const liveOneR =
     Math.round(liveCapital * ((Number(riskPct) || 3.5) / 100) * 100) / 100;
+
+  // Handle typing into ANY ONE of Harian / Mingguan / Bulanan -> auto-calculate the other two
+  function handleTargetInputChange(source: TargetPeriodKey, rawText: string) {
+    setActivePeriodSource(source);
+    const parsed = Number(rawText);
+    const validNum = rawText.trim() !== "" && Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    const derived = deriveAutoTargets(source, validNum);
+
+    if (source === "daily") {
+      setDailyTargetInput(rawText);
+      setWeeklyTargetInput(validNum > 0 ? fmtInputNumber(derived.weekly) : "");
+      setMonthlyTargetInput(validNum > 0 ? fmtInputNumber(derived.monthly) : "");
+    } else if (source === "weekly") {
+      setWeeklyTargetInput(rawText);
+      setDailyTargetInput(validNum > 0 ? fmtInputNumber(derived.daily) : "");
+      setMonthlyTargetInput(validNum > 0 ? fmtInputNumber(derived.monthly) : "");
+    } else {
+      setMonthlyTargetInput(rawText);
+      setDailyTargetInput(validNum > 0 ? fmtInputNumber(derived.daily) : "");
+      setWeeklyTargetInput(validNum > 0 ? fmtInputNumber(derived.weekly) : "");
+    }
+  }
+
+  // Switch between Nominal ($ USDT) and Persentase (% Modal) while preserving equivalent target value
+  function handleSwitchTargetUnit(nextUnit: "usd" | "pct") {
+    if (nextUnit === targetUnit) return;
+    const currentRaw =
+      activePeriodSource === "daily"
+        ? Number(dailyTargetInput) || 0
+        : activePeriodSource === "weekly"
+          ? Number(weeklyTargetInput) || 0
+          : Number(monthlyTargetInput) || 0;
+
+    let converted = 0;
+    if (nextUnit === "usd") {
+      converted = (currentRaw / 100) * liveCapital;
+    } else {
+      converted = liveCapital > 0 ? (currentRaw / liveCapital) * 100 : 0;
+    }
+
+    const derived = deriveAutoTargets(activePeriodSource, converted);
+    setTargetUnit(nextUnit);
+    setDailyTargetInput(converted > 0 ? fmtInputNumber(derived.daily) : "");
+    setWeeklyTargetInput(converted > 0 ? fmtInputNumber(derived.weekly) : "");
+    setMonthlyTargetInput(converted > 0 ? fmtInputNumber(derived.monthly) : "");
+  }
+
+  function handleApplyPreset(dailyPctVal: number, riskPctVal: string) {
+    setRiskPct(riskPctVal);
+    setActivePeriodSource("daily");
+    const seed =
+      targetUnit === "usd"
+        ? (dailyPctVal / 100) * liveCapital
+        : dailyPctVal;
+    const derived = deriveAutoTargets("daily", seed);
+    setDailyTargetInput(fmtInputNumber(derived.daily));
+    setWeeklyTargetInput(fmtInputNumber(derived.weekly));
+    setMonthlyTargetInput(fmtInputNumber(derived.monthly));
+  }
+
+  // Live full-precision targets from activePeriodSource for secondary readout & saving
+  const liveResolvedTargets = useMemo(() => {
+    const activeVal =
+      activePeriodSource === "daily"
+        ? Number(dailyTargetInput) || 0
+        : activePeriodSource === "weekly"
+          ? Number(weeklyTargetInput) || 0
+          : Number(monthlyTargetInput) || 0;
+
+    const derived = deriveAutoTargets(activePeriodSource, activeVal);
+
+    if (targetUnit === "usd") {
+      const cap = liveCapital > 0 ? liveCapital : 1;
+      return {
+        dailyUsd: derived.daily,
+        weeklyUsd: derived.weekly,
+        monthlyUsd: derived.monthly,
+        dailyPct: (derived.daily / cap) * 100,
+        weeklyPct: (derived.weekly / cap) * 100,
+        monthlyPct: (derived.monthly / cap) * 100,
+      };
+    }
+
+    return {
+      dailyPct: derived.daily,
+      weeklyPct: derived.weekly,
+      monthlyPct: derived.monthly,
+      dailyUsd: (derived.daily / 100) * liveCapital,
+      weeklyUsd: (derived.weekly / 100) * liveCapital,
+      monthlyUsd: (derived.monthly / 100) * liveCapital,
+    };
+  }, [
+    activePeriodSource,
+    dailyTargetInput,
+    weeklyTargetInput,
+    monthlyTargetInput,
+    targetUnit,
+    liveCapital,
+  ]);
 
   const sizingResult = useMemo(() => {
     const riskR = Math.max(0.1, Number(riskMultiplierR) || 1);
@@ -433,7 +763,7 @@ export function RiskTargetFullView({
 
   // 4-Week & 12-Week Compounding Projection Table
   const compoundingRows = useMemo(() => {
-    const wPct = Math.max(0, Number(weeklyPct) || 12) / 100;
+    const wPct = Math.max(0, liveResolvedTargets.weeklyPct || 10.5) / 100;
     const checkpoints = [1, 2, 4, 8, 12];
     return checkpoints.map((wk) => {
       const projected = liveCapital * Math.pow(1 + wPct, wk);
@@ -445,13 +775,27 @@ export function RiskTargetFullView({
         oneR: nextOneR,
       };
     });
-  }, [liveCapital, weeklyPct, riskPct]);
+  }, [liveCapital, liveResolvedTargets.weeklyPct, riskPct]);
 
   async function handleSavePlan(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setSavedOk(false);
     try {
+      const weeklyPctPayload =
+        Math.round((liveResolvedTargets.weeklyPct || 10.5) * 10000) / 10000;
+      const monthlyPctPayload =
+        Math.round((liveResolvedTargets.monthlyPct || 45) * 10000) / 10000;
+
+      const weeklyUsdPayload =
+        targetUnit === "usd" && liveResolvedTargets.weeklyUsd > 0
+          ? Math.round(liveResolvedTargets.weeklyUsd * 100) / 100
+          : null;
+      const monthlyUsdPayload =
+        targetUnit === "usd" && liveResolvedTargets.monthlyUsd > 0
+          ? Math.round(liveResolvedTargets.monthlyUsd * 100) / 100
+          : null;
+
       const res = await fetch("/api/plan", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -459,10 +803,10 @@ export function RiskTargetFullView({
           baseCapitalOverride: baseCapOverride.trim() || null,
           riskPerTradePct: Number(riskPct) || 3.5,
           dailyMaxLossR: Number(dailyMaxR) || 2,
-          weeklyTargetPct: Number(weeklyPct) || 12,
-          monthlyTargetPct: Number(monthlyPct) || 40,
-          weeklyTargetUsdOverride: weeklyUsdOverride.trim() || null,
-          monthlyTargetUsdOverride: monthlyUsdOverride.trim() || null,
+          weeklyTargetPct: weeklyPctPayload,
+          monthlyTargetPct: monthlyPctPayload,
+          weeklyTargetUsdOverride: weeklyUsdPayload,
+          monthlyTargetUsdOverride: monthlyUsdPayload,
           makerFeePct: Number(makerFeePct) || 0.02,
           takerFeePct: Number(takerFeePct) || 0.055,
         }),
@@ -473,7 +817,9 @@ export function RiskTargetFullView({
       }
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2500);
-      onPlanSaved("Konfigurasi Target & Risiko 1R berhasil diperbarui.");
+      onPlanSaved(
+        `Target otomatis tersimpan: Harian $${liveResolvedTargets.dailyUsd.toFixed(2)} • Mingguan $${liveResolvedTargets.weeklyUsd.toFixed(2)} • Bulanan $${liveResolvedTargets.monthlyUsd.toFixed(2)}.`
+      );
     } catch (err) {
       onPlanSaved(
         err instanceof Error ? err.message : "Gagal menyimpan rencana"
@@ -485,10 +831,434 @@ export function RiskTargetFullView({
 
   return (
     <div className="space-y-6">
-      <TargetGuardrailStrip counters={counters} onOpenRiskTab={() => {}} />
+      <TargetGuardrailStrip counters={counters} />
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.15fr_0.85fr]">
-        {/* Left: Interactive 1R Position Size & Anti-Fee Calculator */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[0.98fr_1.02fr]">
+        {/* Left / First: Auto-Calculated Target (Bulanan <-> Mingguan <-> Harian) & Guardrail Form */}
+        <section
+          aria-label="Konfigurasi target otomatis dan batas risiko"
+          className="rounded-lg border border-slate-200 bg-white p-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Target Otomatis (Bulanan • Mingguan • Harian)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Masukkan salah satu saja — dua periode lainnya langsung dihitung
+                otomatis.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-sm bg-[#F0FDFA] px-2 py-0.5 text-[11px] font-medium text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
+              <Sparkles aria-hidden="true" className="h-3 w-3" />
+              <span>Auto-Sync</span>
+            </span>
+          </div>
+
+          <form onSubmit={handleSavePlan} className="mt-4 space-y-4">
+            {/* Auto-Target 3-Period Box */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/75 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-700">
+                  Satuan Input Target
+                </span>
+
+                <div
+                  role="tablist"
+                  aria-label="Satuan target"
+                  className="flex rounded-md border border-slate-200 bg-white p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={targetUnit === "usd"}
+                    onClick={() => handleSwitchTargetUnit("usd")}
+                    className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                      targetUnit === "usd"
+                        ? "bg-[#0F766E] text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Nominal ($ USDT)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={targetUnit === "pct"}
+                    onClick={() => handleSwitchTargetUnit("pct")}
+                    className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                      targetUnit === "pct"
+                        ? "bg-[#0F766E] text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Persentase (% Modal)
+                  </button>
+                </div>
+              </div>
+
+              {/* 3 Linked Inputs: Bulanan, Mingguan, Harian */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {/* Monthly */}
+                <div
+                  className={`rounded-md border p-2.5 transition-colors duration-150 motion-reduce:transition-none ${
+                    activePeriodSource === "monthly"
+                      ? "border-[#0F766E] bg-white"
+                      : "border-slate-200 bg-white/80"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label
+                      htmlFor="auto-target-monthly"
+                      className="text-xs font-semibold text-slate-800"
+                    >
+                      Bulanan
+                    </label>
+                    <span
+                      className={`rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${
+                        activePeriodSource === "monthly"
+                          ? "bg-[#F0FDFA] text-[#0F766E]"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      {activePeriodSource === "monthly" ? "Input" : "Auto"}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    {targetUnit === "usd" ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                      >
+                        $
+                      </span>
+                    ) : null}
+                    <input
+                      id="auto-target-monthly"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={monthlyTargetInput}
+                      onChange={(e) =>
+                        handleTargetInputChange("monthly", e.target.value)
+                      }
+                      placeholder={targetUnit === "usd" ? "300" : "45"}
+                      className={`${INPUT_CLASS} font-semibold tabular-nums ${
+                        targetUnit === "usd" ? "pl-6" : "pr-7"
+                      }`}
+                    />
+                    {targetUnit === "pct" ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                      >
+                        %
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1.5 text-[11px] tabular-nums text-slate-600">
+                    {targetUnit === "usd"
+                      ? `≈ ${liveResolvedTargets.monthlyPct.toFixed(1)}% modal`
+                      : `≈ $${liveResolvedTargets.monthlyUsd.toFixed(2)}`}{" "}
+                    • +
+                    {liveOneR > 0
+                      ? (liveResolvedTargets.monthlyUsd / liveOneR).toFixed(1)
+                      : "0"}
+                    R
+                  </p>
+                </div>
+
+                {/* Weekly */}
+                <div
+                  className={`rounded-md border p-2.5 transition-colors duration-150 motion-reduce:transition-none ${
+                    activePeriodSource === "weekly"
+                      ? "border-[#0F766E] bg-white"
+                      : "border-slate-200 bg-white/80"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label
+                      htmlFor="auto-target-weekly"
+                      className="text-xs font-semibold text-slate-800"
+                    >
+                      Mingguan
+                    </label>
+                    <span
+                      className={`rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${
+                        activePeriodSource === "weekly"
+                          ? "bg-[#F0FDFA] text-[#0F766E]"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      {activePeriodSource === "weekly" ? "Input" : "Auto"}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    {targetUnit === "usd" ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                      >
+                        $
+                      </span>
+                    ) : null}
+                    <input
+                      id="auto-target-weekly"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={weeklyTargetInput}
+                      onChange={(e) =>
+                        handleTargetInputChange("weekly", e.target.value)
+                      }
+                      placeholder={targetUnit === "usd" ? "70" : "10.5"}
+                      className={`${INPUT_CLASS} font-semibold tabular-nums ${
+                        targetUnit === "usd" ? "pl-6" : "pr-7"
+                      }`}
+                    />
+                    {targetUnit === "pct" ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                      >
+                        %
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1.5 text-[11px] tabular-nums text-slate-600">
+                    {targetUnit === "usd"
+                      ? `≈ ${liveResolvedTargets.weeklyPct.toFixed(1)}% modal`
+                      : `≈ $${liveResolvedTargets.weeklyUsd.toFixed(2)}`}{" "}
+                    • +
+                    {liveOneR > 0
+                      ? (liveResolvedTargets.weeklyUsd / liveOneR).toFixed(1)
+                      : "0"}
+                    R
+                  </p>
+                </div>
+
+                {/* Daily */}
+                <div
+                  className={`rounded-md border p-2.5 transition-colors duration-150 motion-reduce:transition-none ${
+                    activePeriodSource === "daily"
+                      ? "border-[#0F766E] bg-white"
+                      : "border-slate-200 bg-white/80"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label
+                      htmlFor="auto-target-daily"
+                      className="text-xs font-semibold text-slate-800"
+                    >
+                      Harian
+                    </label>
+                    <span
+                      className={`rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${
+                        activePeriodSource === "daily"
+                          ? "bg-[#F0FDFA] text-[#0F766E]"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      {activePeriodSource === "daily" ? "Input" : "Auto"}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    {targetUnit === "usd" ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                      >
+                        $
+                      </span>
+                    ) : null}
+                    <input
+                      id="auto-target-daily"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={dailyTargetInput}
+                      onChange={(e) =>
+                        handleTargetInputChange("daily", e.target.value)
+                      }
+                      placeholder={targetUnit === "usd" ? "10" : "1.5"}
+                      className={`${INPUT_CLASS} font-semibold tabular-nums ${
+                        targetUnit === "usd" ? "pl-6" : "pr-7"
+                      }`}
+                    />
+                    {targetUnit === "pct" ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                      >
+                        %
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1.5 text-[11px] tabular-nums text-slate-600">
+                    {targetUnit === "usd"
+                      ? `≈ ${liveResolvedTargets.dailyPct.toFixed(2)}% modal`
+                      : `≈ $${liveResolvedTargets.dailyUsd.toFixed(2)}`}{" "}
+                    • +
+                    {liveOneR > 0
+                      ? (liveResolvedTargets.dailyUsd / liveOneR).toFixed(1)
+                      : "0"}
+                    R
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <span className="text-[11px] text-slate-500">
+                  Basis otomatis: 1 Minggu = 7 Hari • 1 Bulan = 30 Hari
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: "Konservatif (30%/bln)", dailyPct: 1.0, r: "2.0" },
+                    { label: "Ideal (45%/bln)", dailyPct: 1.5, r: "3.5" },
+                    { label: "Agresif (75%/bln)", dailyPct: 2.5, r: "5.0" },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        handleApplyPreset(preset.dailyPct, preset.r)
+                      }
+                      className="cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Base Capital + Risk Guardrails */}
+            <div>
+              <label
+                htmlFor="plan-base-cap"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Patokan Modal Uang Asli (USDT)
+              </label>
+              <input
+                id="plan-base-cap"
+                type="number"
+                step="any"
+                min="0"
+                value={baseCapOverride}
+                onChange={(e) => setBaseCapOverride(e.target.value)}
+                placeholder={`Otomatis mengikuti Ekuitas Live ($${counters.effectiveCapital.toFixed(2)})`}
+                className={`${INPUT_CLASS} tabular-nums`}
+              />
+              <p className="mt-1 text-[11px] text-slate-600">
+                Kosongkan agar mengikuti ekuitas live, atau isi misal{" "}
+                <code>50</code> / <code>100</code> untuk mengunci patokan modal.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="plan-risk-pct"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Risiko per Trade / 1R (%)
+                </label>
+                <input
+                  id="plan-risk-pct"
+                  type="number"
+                  step="0.1"
+                  min="0.2"
+                  max="50"
+                  value={riskPct}
+                  onChange={(e) => setRiskPct(e.target.value)}
+                  className={`${INPUT_CLASS} tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="plan-daily-max-r"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Batas Stop Loss Harian (R)
+                </label>
+                <input
+                  id="plan-daily-max-r"
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  max="20"
+                  value={dailyMaxR}
+                  onChange={(e) => setDailyMaxR(e.target.value)}
+                  className={`${INPUT_CLASS} tabular-nums`}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="plan-maker-fee"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Fee Maker CEX (%)
+                </label>
+                <input
+                  id="plan-maker-fee"
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  value={makerFeePct}
+                  onChange={(e) => setMakerFeePct(e.target.value)}
+                  className={`${INPUT_CLASS} tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="plan-taker-fee"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Fee Taker CEX (%)
+                </label>
+                <input
+                  id="plan-taker-fee"
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  value={takerFeePct}
+                  onChange={(e) => setTakerFeePct(e.target.value)}
+                  className={`${INPUT_CLASS} tabular-nums`}
+                />
+              </div>
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={saving}
+                className="cursor-pointer flex w-full items-center justify-center gap-2 rounded-md bg-[#0F766E] py-2.5 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+              >
+                {saving ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                  />
+                ) : savedOk ? (
+                  <Check aria-hidden="true" className="h-3.5 w-3.5" />
+                ) : null}
+                <span>
+                  {savedOk
+                    ? "Tersimpan ke Cloud"
+                    : "Simpan Target Otomatis & Parameter 1R"}
+                </span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* Right / Second: Interactive 1R Position Size & Anti-Fee Calculator */}
         <section
           aria-label="Kalkulator ukuran posisi futures"
           className="rounded-lg border border-slate-200 bg-white overflow-hidden"
@@ -806,22 +1576,34 @@ export function RiskTargetFullView({
             <div className="pt-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 mb-2">
                 Proyeksi Compounding Modal ${liveCapital.toFixed(0)} (+
-                {Number(weeklyPct) || 12}%/Minggu)
+                {liveResolvedTargets.weeklyPct.toFixed(1)}%/Minggu)
               </h3>
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="min-w-full divide-y divide-slate-200 text-xs">
                   <thead className="bg-slate-50">
                     <tr>
-                      <th scope="col" className="px-3 py-2 text-left font-medium text-slate-600">
+                      <th
+                        scope="col"
+                        className="px-3 py-2 text-left font-medium text-slate-600"
+                      >
                         Minggu Ke-
                       </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium text-slate-600">
+                      <th
+                        scope="col"
+                        className="px-3 py-2 text-right font-medium text-slate-600"
+                      >
                         Estimasi Ekuitas
                       </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium text-slate-600">
+                      <th
+                        scope="col"
+                        className="px-3 py-2 text-right font-medium text-slate-600"
+                      >
                         Pertumbuhan Bersih
                       </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium text-slate-600">
+                      <th
+                        scope="col"
+                        className="px-3 py-2 text-right font-medium text-slate-600"
+                      >
                         Jatah 1R Baru
                       </th>
                     </tr>
@@ -848,244 +1630,6 @@ export function RiskTargetFullView({
               </div>
             </div>
           </div>
-        </section>
-
-        {/* Right: Persistent Target & Guardrail Plan Form */}
-        <section
-          aria-label="Konfigurasi target dan batas risiko"
-          className="rounded-lg border border-slate-200 bg-white p-5"
-        >
-          <h2 className="font-display text-sm font-semibold text-slate-900">
-            Parameter Target &amp; Guardrail Akun
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-600">
-            Disimpan ke cloud sehingga sinkron saat dibuka di PC maupun HP.
-          </p>
-
-          <form onSubmit={handleSavePlan} className="mt-4 space-y-3.5">
-            <div>
-              <label
-                htmlFor="plan-base-cap"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Patokan Modal Uang Asli (USDT)
-              </label>
-              <input
-                id="plan-base-cap"
-                type="number"
-                step="any"
-                min="0"
-                value={baseCapOverride}
-                onChange={(e) => setBaseCapOverride(e.target.value)}
-                placeholder={`Otomatis mengikuti Ekuitas Live ($${counters.effectiveCapital.toFixed(2)})`}
-                className={`${INPUT_CLASS} tabular-nums`}
-              />
-              <p className="mt-1 text-[11px] text-slate-600">
-                Isi misal <code>25</code>, <code>50</code>, atau{" "}
-                <code>100</code> bila ingin mengunci patokan modal tetap.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="plan-risk-pct"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Risiko per Trade / 1R (%)
-                </label>
-                <input
-                  id="plan-risk-pct"
-                  type="number"
-                  step="0.1"
-                  min="0.2"
-                  max="50"
-                  value={riskPct}
-                  onChange={(e) => setRiskPct(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="plan-daily-max-r"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Stop Loss Harian (R)
-                </label>
-                <input
-                  id="plan-daily-max-r"
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  max="20"
-                  value={dailyMaxR}
-                  onChange={(e) => setDailyMaxR(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-            </div>
-
-            {/* Quick preset buttons for small accounts */}
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                { label: "Konservatif (2% • 8%/mgg)", r: "2.0", w: "8", m: "30" },
-                { label: "Ideal $20-$100 (3.5% • 12%/mgg)", r: "3.5", w: "12", m: "40" },
-                { label: "Agresif (5% • 18%/mgg)", r: "5.0", w: "18", m: "55" },
-              ].map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => {
-                    setRiskPct(preset.r);
-                    setWeeklyPct(preset.w);
-                    setMonthlyPct(preset.m);
-                  }}
-                  className="cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <div>
-                <label
-                  htmlFor="plan-week-pct"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Target Mingguan (%)
-                </label>
-                <input
-                  id="plan-week-pct"
-                  type="number"
-                  step="1"
-                  min="1"
-                  value={weeklyPct}
-                  onChange={(e) => setWeeklyPct(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="plan-month-pct"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Target Bulanan (%)
-                </label>
-                <input
-                  id="plan-month-pct"
-                  type="number"
-                  step="1"
-                  min="1"
-                  value={monthlyPct}
-                  onChange={(e) => setMonthlyPct(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="plan-week-usd"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Override Mingguan ($)
-                </label>
-                <input
-                  id="plan-week-usd"
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={weeklyUsdOverride}
-                  onChange={(e) => setWeeklyUsdOverride(e.target.value)}
-                  placeholder="Opsional ($ tetap)"
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="plan-month-usd"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Override Bulanan ($)
-                </label>
-                <input
-                  id="plan-month-usd"
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={monthlyUsdOverride}
-                  onChange={(e) => setMonthlyUsdOverride(e.target.value)}
-                  placeholder="Opsional ($ tetap)"
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="plan-maker-fee"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Fee Maker CEX (%)
-                </label>
-                <input
-                  id="plan-maker-fee"
-                  type="number"
-                  step="0.001"
-                  min="0"
-                  value={makerFeePct}
-                  onChange={(e) => setMakerFeePct(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="plan-taker-fee"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Fee Taker CEX (%)
-                </label>
-                <input
-                  id="plan-taker-fee"
-                  type="number"
-                  step="0.001"
-                  min="0"
-                  value={takerFeePct}
-                  onChange={(e) => setTakerFeePct(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-            </div>
-
-            <div className="pt-2">
-              <button
-                type="submit"
-                disabled={saving}
-                className="cursor-pointer flex w-full items-center justify-center gap-2 rounded-md bg-[#0F766E] py-2.5 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
-              >
-                {saving ? (
-                  <Loader2
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
-                  />
-                ) : savedOk ? (
-                  <Check aria-hidden="true" className="h-3.5 w-3.5" />
-                ) : null}
-                <span>
-                  {savedOk
-                    ? "Tersimpan ke Cloud"
-                    : "Simpan Parameter Target & 1R"}
-                </span>
-              </button>
-            </div>
-          </form>
         </section>
       </div>
     </div>
