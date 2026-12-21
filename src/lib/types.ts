@@ -42,6 +42,23 @@ export type TargetPeriodStatus =
   | "deficit"
   | "locked_out";
 
+export type DailyRrReminderKind =
+  | "none"
+  | "target_rr_exceeded"
+  | "max_loss_rr_exceeded"
+  | "single_trade_over_1r"
+  | "near_max_loss_rr";
+
+export interface DailyRrReminder {
+  kind: DailyRrReminderKind;
+  shouldAutoPopup: boolean;
+  severity: "positive" | "warning" | "danger" | "none";
+  ackKey: string;
+  title: string;
+  message: string;
+  actionHint: string;
+}
+
 export interface DisciplineCounters {
   effectiveCapital: number;
   isUsingFallbackCapital: boolean;
@@ -58,6 +75,10 @@ export interface DisciplineCounters {
   dailyBufferRemainingUsd: number;
   dailyLossUsedPct: number;
   isDailyLockedOut: boolean;
+  isDailyTargetRrExceeded: boolean;
+  todayOversizedLossCount: number;
+  todayWorstTradeR: number;
+  dailyRrReminder: DailyRrReminder;
   dailyTargetPct: number;
   dailyTargetUsd: number;
   dailyProgressPct: number;

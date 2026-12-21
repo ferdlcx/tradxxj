@@ -3,9 +3,22 @@
 import { useState, useMemo } from "react";
 import { COMMON_SETUP_TAGS, MARGIN_SOURCE_META } from "@/lib/exchanges";
 import { calculateDualPnl, estimateGrossPnlFromPrices } from "@/lib/pnl";
-import type { CexAccount, MarginSource, TradeSide, Voucher } from "@/lib/types";
+import type {
+  CexAccount,
+  DisciplineCounters,
+  MarginSource,
+  TradeSide,
+  Voucher,
+} from "@/lib/types";
 import { ModalDialog } from "./ModalDialog";
-import { Loader2, ChevronDown, ChevronUp } from "lucide-react";
+import {
+  AlertTriangle,
+  BellRing,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  ShieldAlert,
+} from "lucide-react";
 
 const QUICK_PAIRS = [
   "BTC/USDT",
@@ -23,6 +36,7 @@ interface TradeModalProps {
   accounts: CexAccount[];
   vouchers: Voucher[];
   defaultAccountId?: string;
+  counters?: DisciplineCounters;
 }
 
 const INPUT_CLASS =
@@ -35,6 +49,7 @@ export function TradeModal({
   accounts,
   vouchers,
   defaultAccountId,
+  counters,
 }: TradeModalProps) {
   const initialAcc =
     accounts.find((a) => a.id === defaultAccountId) ?? accounts[0] ?? null;
@@ -238,6 +253,31 @@ export function TradeModal({
           className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
         >
           {error}
+        </div>
+      ) : null}
+
+      {counters && counters.dailyRrReminder.kind !== "none" ? (
+        <div
+          role={counters.isDailyLockedOut ? "alert" : "status"}
+          className={`mb-4 flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs ${
+            counters.dailyRrReminder.severity === "danger"
+              ? "border-red-200 bg-red-50 text-red-800"
+              : counters.dailyRrReminder.severity === "positive"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                : "border-amber-200 bg-amber-50 text-[#B45309]"
+          }`}
+        >
+          {counters.dailyRrReminder.severity === "danger" ? (
+            <ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+          ) : counters.dailyRrReminder.severity === "positive" ? (
+            <BellRing aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+          ) : (
+            <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+          )}
+          <div>
+            <p className="font-semibold">{counters.dailyRrReminder.title}</p>
+            <p className="mt-0.5">{counters.dailyRrReminder.actionHint}</p>
+          </div>
         </div>
       ) : null}
 
@@ -701,6 +741,63 @@ export function TradeModal({
               </div>
             ) : null}
           </div>
+
+          {/* Live Post-Trade Daily Dollar Projection Reminder */}
+          {counters && previewDual.realNetPnl !== 0 ? (
+            (() => {
+              const tradeUsd = Math.round(previewDual.realNetPnl * 100) / 100;
+              const projectedPnl =
+                Math.round(
+                  (counters.todayRealPnl + previewDual.realNetPnl) * 100
+                ) / 100;
+
+              if (
+                counters.dailyMaxLossUsd > 0 &&
+                projectedPnl <= -counters.dailyMaxLossUsd
+              ) {
+                return (
+                  <div className="mt-2.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 tabular-nums">
+                    <strong>Auto-Reminder Batas Rugi:</strong> Transaksi ini (-$
+                    {Math.abs(tradeUsd).toFixed(2)}) membuat total Hari Ini
+                    menjadi{" "}
+                    <strong>-${Math.abs(projectedPnl).toFixed(2)}</strong>{" "}
+                    (melewati batas rugi harian -$
+                    {counters.dailyMaxLossUsd.toFixed(2)}).
+                  </div>
+                );
+              }
+
+              if (
+                counters.oneRUsd > 0 &&
+                previewDual.realNetPnl < -counters.oneRUsd * 1.05
+              ) {
+                return (
+                  <div className="mt-2.5 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-[#B45309] tabular-nums">
+                    <strong>Reminder Batas per Trade:</strong> Rugi uang asli
+                    posisi ini (-${Math.abs(tradeUsd).toFixed(2)}) melebihi
+                    batas maksimal -${counters.oneRUsd.toFixed(2)} per trade.
+                  </div>
+                );
+              }
+
+              if (
+                counters.dailyTargetUsd > 0 &&
+                projectedPnl >= counters.dailyTargetUsd
+              ) {
+                return (
+                  <div className="mt-2.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 tabular-nums">
+                    <strong>Auto-Reminder Target Harian:</strong> Transaksi ini
+                    (+${Math.abs(tradeUsd).toFixed(2)}) membawa profit Hari Ini
+                    ke <strong>+${projectedPnl.toFixed(2)}</strong> (melampaui
+                    target +${counters.dailyTargetUsd.toFixed(2)}). Siap amankan
+                    profit!
+                  </div>
+                );
+              }
+
+              return null;
+            })()
+          ) : null}
         </div>
 
         {/* Setup & Notes */}

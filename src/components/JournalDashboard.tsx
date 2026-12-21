@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   computeDashboardAnalytics,
@@ -22,6 +29,8 @@ import { TradeModal } from "./TradeModal";
 import { CsvImportModal } from "./CsvImportModal";
 import { VoucherModal } from "./VoucherModal";
 import {
+  DailyRrReminderBanner,
+  DailyRrReminderModal,
   RiskTargetFullView,
   TargetGuardrailStrip,
 } from "./RiskTargetWorkspace";
@@ -38,6 +47,7 @@ import {
   Trash2,
   LogOut,
   AlertTriangle,
+  BellRing,
   Settings2,
   Loader2,
   Menu,
@@ -45,6 +55,18 @@ import {
   ArrowUpDown,
   ChevronDown,
 } from "lucide-react";
+
+const RR_ACK_STORAGE_KEY = "tradxxj_rr_ack_v1";
+const rrStoreListeners = new Set<() => void>();
+function subscribeRrStore(cb: () => void) {
+  rrStoreListeners.add(cb);
+  return () => {
+    rrStoreListeners.delete(cb);
+  };
+}
+function notifyRrStore() {
+  rrStoreListeners.forEach((cb) => cb());
+}
 
 interface JournalDashboardProps {
   userEmail: string;
@@ -169,6 +191,98 @@ export function JournalDashboard({
       }),
     [initialTrades, analytics.totalRealEquity, initialPlan, selectedAccountId]
   );
+
+  // Automatic Daily RR Reminder popup + Browser/PWA Notification state
+  const [manualRrModalOpen, setManualRrModalOpen] = useState(false);
+  const lastOsNotifKeyRef = useRef<string>("");
+
+  const isHydrated = useSyncExternalStore(
+    subscribeRrStore,
+    () => true,
+    () => false
+  );
+
+  const notifPermission = useSyncExternalStore<
+    NotificationPermission | "unsupported"
+  >(
+    subscribeRrStore,
+    () =>
+      typeof window !== "undefined" && "Notification" in window
+        ? Notification.permission
+        : "unsupported",
+    () => "unsupported"
+  );
+
+  const activeRrAckKey = disciplineCounters.dailyRrReminder.ackKey;
+  const isRrReminderAcked = useSyncExternalStore(
+    subscribeRrStore,
+    () => {
+      if (!activeRrAckKey) return true;
+      try {
+        const raw = window.localStorage.getItem(RR_ACK_STORAGE_KEY);
+        const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+        return Boolean(parsed[activeRrAckKey]);
+      } catch {
+        return false;
+      }
+    },
+    () => true
+  );
+
+  const rrModalOpen =
+    manualRrModalOpen ||
+    (isHydrated &&
+      disciplineCounters.dailyRrReminder.shouldAutoPopup &&
+      !isRrReminderAcked);
+
+  useEffect(() => {
+    const rem = disciplineCounters.dailyRrReminder;
+    if (
+      !isHydrated ||
+      !rem.shouldAutoPopup ||
+      isRrReminderAcked ||
+      notifPermission !== "granted" ||
+      !rem.ackKey ||
+      lastOsNotifKeyRef.current === rem.ackKey
+    ) {
+      return;
+    }
+    lastOsNotifKeyRef.current = rem.ackKey;
+    try {
+      new window.Notification(rem.title, {
+        body: `${rem.message} ${rem.actionHint}`,
+        icon: "/icon.svg",
+        tag: rem.ackKey,
+      });
+    } catch {
+      // Ignore environments where ServiceWorker registration is required for Notification constructor
+    }
+  }, [disciplineCounters.dailyRrReminder, isHydrated, isRrReminderAcked, notifPermission]);
+
+  function handleAcknowledgeRrReminder() {
+    if (activeRrAckKey && typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem(RR_ACK_STORAGE_KEY);
+        const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+        parsed[activeRrAckKey] = true;
+        window.localStorage.setItem(RR_ACK_STORAGE_KEY, JSON.stringify(parsed));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    setManualRrModalOpen(false);
+    notifyRrStore();
+  }
+
+  async function handleRequestNotifPermission() {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    try {
+      await window.Notification.requestPermission();
+      notifyRrStore();
+    } catch {
+      // Ignore
+    }
+  }
 
   // Total voucher capacity vs remaining for progress bar
   const voucherProgress = useMemo(() => {
@@ -539,7 +653,7 @@ export function JournalDashboard({
 
   const TAB_LABELS: Record<ActiveTab, string> = {
     overview: "Ringkasan Ekuitas",
-    target: "Target & Kalkulator 1R",
+    target: "Target & Batas Rugi ($)",
     trades: "Buku Besar Transaksi",
     vouchers: "Inventori Voucher & Kas",
     cex: "Sumber CEX & API",
@@ -553,7 +667,7 @@ export function JournalDashboard({
       icon: typeof LayoutDashboard;
     }[] = [
       { id: "overview", label: "Overview", icon: LayoutDashboard },
-      { id: "target", label: "Target & Risk 1R", icon: Target },
+      { id: "target", label: "Target & Risiko ($)", icon: Target },
       {
         id: "trades",
         label: "Jurnal Trade",
@@ -1074,6 +1188,25 @@ export function JournalDashboard({
 
         {/* Action Cluster */}
         <div className="flex items-center gap-2 shrink-0">
+          {disciplineCounters.dailyRrReminder.shouldAutoPopup ? (
+            <button
+              type="button"
+              onClick={() => setManualRrModalOpen(true)}
+              className={`cursor-pointer hidden sm:inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                disciplineCounters.isDailyLockedOut
+                  ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+              }`}
+            >
+              <BellRing aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>
+                {disciplineCounters.isDailyLockedOut
+                  ? `Stop Rugi ${fmtUsd(disciplineCounters.todayRealPnl)}`
+                  : `Target ${fmtUsd(disciplineCounters.todayRealPnl)} ✓`}
+              </span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={() => setCsvModalOpen(true)}
@@ -1122,6 +1255,18 @@ export function JournalDashboard({
               </button>
             </div>
           ) : null}
+
+          {/* Automatic Daily RR Reminder Banner (Both +Target RR & -Stop Loss RR & >1R) */}
+          <DailyRrReminderBanner
+            counters={disciplineCounters}
+            notifPermission={notifPermission}
+            onRequestNotifPermission={handleRequestNotifPermission}
+            onOpenDetail={
+              disciplineCounters.dailyRrReminder.shouldAutoPopup
+                ? () => setManualRrModalOpen(true)
+                : undefined
+            }
+          />
 
           {/* Expiring Voucher Semantic Alert */}
           {analytics.expiringSoonVouchers.length > 0 ? (
@@ -2154,6 +2299,7 @@ export function JournalDashboard({
           defaultAccountId={
             selectedAccountId !== "all" ? selectedAccountId : undefined
           }
+          counters={disciplineCounters}
           onClose={() => setTradeModalOpen(false)}
           onSaved={refreshData}
         />
@@ -2167,6 +2313,7 @@ export function JournalDashboard({
           defaultAccountId={
             selectedAccountId !== "all" ? selectedAccountId : undefined
           }
+          counters={disciplineCounters}
           onClose={() => setCsvModalOpen(false)}
           onImported={(summaryMsg) => {
             if (summaryMsg) {
@@ -2184,6 +2331,17 @@ export function JournalDashboard({
           defaultAccountId={selectedAccountId}
           onClose={() => setVoucherModalOpen(false)}
           onSaved={refreshData}
+        />
+      ) : null}
+
+      {rrModalOpen ? (
+        <DailyRrReminderModal
+          open={rrModalOpen}
+          counters={disciplineCounters}
+          notifPermission={notifPermission}
+          onRequestNotifPermission={handleRequestNotifPermission}
+          onAcknowledge={handleAcknowledgeRrReminder}
+          onOpenTargetSettings={() => setActiveTab("target")}
         />
       ) : null}
     </div>

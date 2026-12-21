@@ -24,11 +24,11 @@ export async function PUT(request: Request) {
           : null,
       risk_per_trade_pct: Math.min(
         100,
-        Math.max(0.1, Number(body.riskPerTradePct) || 3.5)
+        Math.max(0.01, Number(body.riskPerTradePct) || 3.5)
       ),
       daily_max_loss_r: Math.min(
-        50,
-        Math.max(0.5, Number(body.dailyMaxLossR) || 2)
+        500,
+        Math.max(0.1, Number(body.dailyMaxLossR) || 2)
       ),
       weekly_target_pct: Math.max(
         0,

@@ -8,8 +8,14 @@ import {
 } from "@/lib/smart-paste";
 import { calculateDualPnl } from "@/lib/pnl";
 import { getExchangePreset, MARGIN_SOURCE_META } from "@/lib/exchanges";
-import type { CexAccount, MarginSource, Trade } from "@/lib/types";
+import type {
+  CexAccount,
+  DisciplineCounters,
+  MarginSource,
+  Trade,
+} from "@/lib/types";
 import { ModalDialog } from "./ModalDialog";
+import { DailyRrReminderBanner } from "./RiskTargetWorkspace";
 import { Upload, Copy, Check, FileText, Loader2 } from "lucide-react";
 
 const SAMPLE_MULTI_PASTE = `weex | BTC/USDT | LONG | 20 | -35.00 | 0 | trial_fund | 100 | 95400 | 94100 | 2026-12-14 09:15 | Bonus WEEX 50u
@@ -24,6 +30,7 @@ interface CsvImportModalProps {
   accounts: CexAccount[];
   existingTrades: Trade[];
   defaultAccountId?: string;
+  counters?: DisciplineCounters;
 }
 
 const INPUT_CLASS =
@@ -36,6 +43,7 @@ export function CsvImportModal({
   accounts,
   existingTrades,
   defaultAccountId,
+  counters,
 }: CsvImportModalProps) {
   const initialAcc =
     accounts.find((a) => a.id === defaultAccountId) ?? accounts[0] ?? null;
@@ -218,6 +226,12 @@ export function CsvImportModal({
           className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
         >
           {error}
+        </div>
+      ) : null}
+
+      {counters && counters.dailyRrReminder.kind !== "none" ? (
+        <div className="mb-4">
+          <DailyRrReminderBanner counters={counters} />
         </div>
       ) : null}
 

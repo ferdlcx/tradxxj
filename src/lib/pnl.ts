@@ -1,6 +1,7 @@
 import type {
   Cashflow,
   CexAccount,
+  DailyRrReminder,
   DashboardAnalytics,
   DisciplineCounters,
   EquityPoint,
@@ -560,11 +561,12 @@ export function computeDisciplineCounters(params: {
   const effectiveCapital =
     overrideCap ?? (params.totalRealEquity > 0 ? params.totalRealEquity : 50);
 
-  const riskPerTradePct = Math.max(0.1, Number(plan.risk_per_trade_pct) || 3.5);
-  const oneRUsd = round2((effectiveCapital * riskPerTradePct) / 100);
+  const riskPerTradePct = Math.max(0.01, Number(plan.risk_per_trade_pct) || 3.5);
+  const rawOneRUsd = (effectiveCapital * riskPerTradePct) / 100;
+  const oneRUsd = round2(rawOneRUsd);
 
-  const dailyMaxLossR = Math.max(0.5, Number(plan.daily_max_loss_r) || 2);
-  const dailyMaxLossUsd = round2(oneRUsd * dailyMaxLossR);
+  const dailyMaxLossR = Math.max(0.1, Number(plan.daily_max_loss_r) || 2);
+  const dailyMaxLossUsd = round2(rawOneRUsd * dailyMaxLossR);
 
   const rawWeeklyPct = Math.max(0, Number(plan.weekly_target_pct) || 10.5);
   const weeklyTargetUsd =
@@ -644,6 +646,8 @@ export function computeDisciplineCounters(params: {
   let todayRawPnl = 0;
   let todayVoucherHarvest = 0;
   let todayTradeCount = 0;
+  let todayOversizedLossCount = 0;
+  let todayWorstTradeR = 0;
 
   let weekRealPnl = 0;
   let weekVoucherHarvest = 0;
@@ -681,6 +685,15 @@ export function computeDisciplineCounters(params: {
       todayRawPnl += rawPnl;
       if (tr.margin_source !== "real" && realPnl > 0) {
         todayVoucherHarvest += realPnl;
+      }
+      if (oneRUsd > 0 && realPnl < 0) {
+        const tradeR = round2(realPnl / oneRUsd);
+        if (tradeR < todayWorstTradeR) {
+          todayWorstTradeR = tradeR;
+        }
+        if (realPnl < -oneRUsd * 1.05) {
+          todayOversizedLossCount++;
+        }
       }
       todayTradeCount++;
     }
@@ -733,6 +746,7 @@ export function computeDisciplineCounters(params: {
   const roundedMonthPnl = round2(monthRealPnl);
 
   const todayR = oneRUsd > 0 ? round2(roundedTodayPnl / oneRUsd) : 0;
+  const dailyTargetR = oneRUsd > 0 ? round2(dailyTargetUsd / oneRUsd) : 0;
   const dailyBufferRemainingUsd = round2(
     Math.max(0, dailyMaxLossUsd + Math.min(0, roundedTodayPnl))
   );
@@ -745,6 +759,8 @@ export function computeDisciplineCounters(params: {
       : 0;
   const isDailyLockedOut =
     dailyMaxLossUsd > 0 && roundedTodayPnl <= -dailyMaxLossUsd;
+  const isDailyTargetRrExceeded =
+    dailyTargetUsd > 0 && roundedTodayPnl >= dailyTargetUsd;
 
   const dailyProgressPct = computeProgressPct(roundedTodayPnl, dailyTargetUsd);
   const weeklyProgressPct = computeProgressPct(roundedWeekPnl, weeklyTargetUsd);
@@ -794,6 +810,70 @@ export function computeDisciplineCounters(params: {
     tradeCount: monthTradeCount,
   });
 
+  // Local YYYY-MM-DD key for automatic daily Dollar reminder acknowledgment
+  const localDateKey = `${now.getFullYear()}-${String(
+    now.getMonth() + 1
+  ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const halfRUsd = round2(oneRUsd * 0.5);
+  const worstLossUsd = round2(Math.abs(todayWorstTradeR * oneRUsd));
+
+  let dailyRrReminder: DailyRrReminder = {
+    kind: "none",
+    shouldAutoPopup: false,
+    severity: "none",
+    ackKey: "",
+    title: "",
+    message: "",
+    actionHint: "",
+  };
+
+  if (isDailyLockedOut) {
+    dailyRrReminder = {
+      kind: "max_loss_rr_exceeded",
+      shouldAutoPopup: true,
+      severity: "danger",
+      ackKey: `${localDateKey}:max_loss_rr_exceeded:${params.filterAccountId ?? "all"}`,
+      title: `Reminder Otomatis Jurnal: Batas Rugi Harian (-$${dailyMaxLossUsd.toFixed(2)}) Terlewati`,
+      message: `Rugi uang asli hari ini sudah -$${Math.abs(roundedTodayPnl).toFixed(2)}, melewati batas aman harian -$${dailyMaxLossUsd.toFixed(2)}.`,
+      actionHint:
+        "Wajib hentikan trading uang asli hari ini agar tidak balas dendam (revenge trade). Jika tetap ingin entry, gunakan akun Voucher / Bonus saja.",
+    };
+  } else if (isDailyTargetRrExceeded) {
+    const surplusTxt =
+      dailySurplusUsd > 0
+        ? ` (surplus +$${dailySurplusUsd.toFixed(2)} di atas target)`
+        : "";
+    dailyRrReminder = {
+      kind: "target_rr_exceeded",
+      shouldAutoPopup: true,
+      severity: "positive",
+      ackKey: `${localDateKey}:target_rr_exceeded:${params.filterAccountId ?? "all"}`,
+      title: `Reminder Otomatis Jurnal: Target Harian (+$${dailyTargetUsd.toFixed(2)}) Terlampaui!`,
+      message: `Profit uang asli hari ini sudah +$${roundedTodayPnl.toFixed(2)} dari target harian +$${dailyTargetUsd.toFixed(2)}${surplusTxt}.`,
+      actionHint: `Amankan profit hari ini (stop trading / WD sebagian) agar cuan tidak balik terkikis overtrading. Bila tetap lanjut entry, batasi maksimal siap rugi $${halfRUsd.toFixed(2)} saja.`,
+    };
+  } else if (dailyLossUsedPct >= 75) {
+    dailyRrReminder = {
+      kind: "near_max_loss_rr",
+      shouldAutoPopup: false,
+      severity: "warning",
+      ackKey: `${localDateKey}:near_max_loss_rr:${params.filterAccountId ?? "all"}`,
+      title: `Peringatan Dini: ${dailyLossUsedPct}% Batas Rugi Harian Terpakai`,
+      message: `Rugi hari ini -$${Math.abs(roundedTodayPnl).toFixed(2)} dari batas maksimal -$${dailyMaxLossUsd.toFixed(2)} (sisa aman tinggal $${dailyBufferRemainingUsd.toFixed(2)}).`,
+      actionHint: `Kecilkan ukuran posisi berikutnya (maksimal siap rugi $${halfRUsd.toFixed(2)}) sampai kembali profit.`,
+    };
+  } else if (todayOversizedLossCount > 0) {
+    dailyRrReminder = {
+      kind: "single_trade_over_1r",
+      shouldAutoPopup: false,
+      severity: "warning",
+      ackKey: `${localDateKey}:single_trade_over_1r:${params.filterAccountId ?? "all"}`,
+      title: `Reminder Ukuran Posisi: Ada Trade Rugi Melebihi -$${oneRUsd.toFixed(2)}`,
+      message: `Tercatat ${todayOversizedLossCount} transaksi uang asli hari ini yang ruginya melebihi batas -$${oneRUsd.toFixed(2)}/trade (terbesar -$${worstLossUsd.toFixed(2)}).`,
+      actionHint: `Gunakan Kalkulator Ukuran Posisi ($) sebelum entry berikutnya agar rugi saat kena Stop Loss terkunci di -$${oneRUsd.toFixed(2)}.`,
+    };
+  }
+
   const expectancyRealUsd =
     newestFirst.length > 0 ? round2(totalRealSum / newestFirst.length) : 0;
 
@@ -812,10 +892,14 @@ export function computeDisciplineCounters(params: {
     dailyBufferRemainingUsd,
     dailyLossUsedPct,
     isDailyLockedOut,
+    isDailyTargetRrExceeded,
+    todayOversizedLossCount,
+    todayWorstTradeR,
+    dailyRrReminder,
     dailyTargetPct,
     dailyTargetUsd,
     dailyProgressPct,
-    dailyTargetR: oneRUsd > 0 ? round2(dailyTargetUsd / oneRUsd) : 0,
+    dailyTargetR,
     dailyRemainingUsd,
     dailySurplusUsd,
     dailyStatus,

@@ -1,19 +1,18 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import {
-  DAYS_PER_WEEK,
-  DEFAULT_TRADING_PLAN,
-  deriveAutoTargets,
-} from "@/lib/pnl";
+import { DEFAULT_TRADING_PLAN, deriveAutoTargets } from "@/lib/pnl";
 import type {
   DisciplineCounters,
   TargetPeriodKey,
   TargetPeriodStatus,
   TradingPlan,
 } from "@/lib/types";
+import { ModalDialog } from "./ModalDialog";
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   Calculator,
   Check,
   CheckCircle2,
@@ -62,7 +61,7 @@ function getStatusMeta(status: TargetPeriodStatus, tradeCount: number): {
       };
     case "locked_out":
       return {
-        label: "Stop Loss Harian",
+        label: "Batas Rugi Harian",
         badgeClass: "bg-red-50 text-red-700 ring-red-600/25",
         barClass: "bg-red-600",
       };
@@ -84,6 +83,256 @@ function getStatusMeta(status: TargetPeriodStatus, tradeCount: number): {
 
 const INPUT_CLASS =
   "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1";
+
+interface DailyRrReminderBannerProps {
+  counters: DisciplineCounters;
+  notifPermission?: NotificationPermission | "unsupported";
+  onRequestNotifPermission?: () => void;
+  onOpenDetail?: () => void;
+}
+
+export function DailyRrReminderBanner({
+  counters,
+  notifPermission = "unsupported",
+  onRequestNotifPermission,
+  onOpenDetail,
+}: DailyRrReminderBannerProps) {
+  const reminder = counters.dailyRrReminder;
+
+  if (reminder.kind === "none" && counters.realLossStreakCount < 2) {
+    return null;
+  }
+
+  if (reminder.kind === "none" && counters.realLossStreakCount >= 2) {
+    return (
+      <div
+        role="status"
+        className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-[#B45309]"
+      >
+        <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+        <div>
+          <span className="font-semibold">
+            Peringatan Loss Beruntun ({counters.realLossStreakCount}x Uang
+            Asli):{" "}
+          </span>
+          <span>
+            Perkecil batas siap rugi ke ${(counters.oneRUsd * 0.5).toFixed(2)}{" "}
+            pada posisi berikutnya sampai kembali profit.
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const isDanger = reminder.severity === "danger";
+  const isPositive = reminder.severity === "positive";
+
+  const boxClass = isDanger
+    ? "border-red-200 bg-red-50 text-red-800"
+    : isPositive
+      ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+      : "border-amber-200 bg-amber-50 text-[#B45309]";
+
+  const Icon = isDanger
+    ? ShieldAlert
+    : isPositive
+      ? BellRing
+      : AlertTriangle;
+
+  return (
+    <div
+      role={isDanger ? "alert" : "status"}
+      className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${boxClass}`}
+    >
+      <div className="flex items-start gap-3 min-w-0 flex-1">
+        <Icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="space-y-0.5">
+          <p className="font-semibold">{reminder.title}</p>
+          <p className="opacity-95">
+            {reminder.message} {reminder.actionHint}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        {notifPermission === "default" && onRequestNotifPermission ? (
+          <button
+            type="button"
+            onClick={onRequestNotifPermission}
+            className="cursor-pointer inline-flex items-center gap-1 rounded-md border border-current/25 bg-white/80 px-2.5 py-1 text-[11px] font-medium hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+          >
+            <Bell aria-hidden="true" className="h-3 w-3" />
+            <span>Notif Browser</span>
+          </button>
+        ) : null}
+
+        {onOpenDetail ? (
+          <button
+            type="button"
+            onClick={onOpenDetail}
+            className="cursor-pointer rounded-md border border-current/25 bg-white/80 px-2.5 py-1 text-[11px] font-medium hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+          >
+            Detail
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+interface DailyRrReminderModalProps {
+  open: boolean;
+  counters: DisciplineCounters;
+  notifPermission: NotificationPermission | "unsupported";
+  onRequestNotifPermission: () => void;
+  onAcknowledge: () => void;
+  onOpenTargetSettings: () => void;
+}
+
+export function DailyRrReminderModal({
+  open,
+  counters,
+  notifPermission,
+  onRequestNotifPermission,
+  onAcknowledge,
+  onOpenTargetSettings,
+}: DailyRrReminderModalProps) {
+  const reminder = counters.dailyRrReminder;
+  const isDanger = reminder.kind === "max_loss_rr_exceeded";
+  const isPositive = reminder.kind === "target_rr_exceeded";
+
+  const modalTitle = isDanger
+    ? `Batas Rugi Harian (-$${counters.dailyMaxLossUsd.toFixed(2)}) Terlewati`
+    : isPositive
+      ? `Target Profit Harian (+$${counters.dailyTargetUsd.toFixed(2)}) Terlampaui!`
+      : "Reminder Otomatis Target & Batas Rugi Harian";
+
+  const modalSubtitle = isDanger
+    ? "Pengingat otomatis jurnal untuk melindungi sisa modal uang asli hari ini."
+    : "Pengingat otomatis jurnal agar profit harian tidak habis kembali karena overtrading.";
+
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onAcknowledge}
+      title={modalTitle}
+      subtitle={modalSubtitle}
+      maxWidthClass="max-w-md"
+    >
+      <div className="space-y-4">
+        {/* Highlight Banner */}
+        <div
+          className={`flex items-start gap-3 rounded-lg border p-3.5 text-xs ${
+            isDanger
+              ? "border-red-200 bg-red-50 text-red-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-900"
+          }`}
+        >
+          {isDanger ? (
+            <ShieldAlert
+              aria-hidden="true"
+              className="mt-0.5 h-4 w-4 shrink-0 text-red-700"
+            />
+          ) : (
+            <CheckCircle2
+              aria-hidden="true"
+              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+            />
+          )}
+          <div className="space-y-1">
+            <p className="font-semibold">{reminder.message}</p>
+            <p>{reminder.actionHint}</p>
+          </div>
+        </div>
+
+        {/* 3-Box Dollar Readout */}
+        <div className="grid grid-cols-3 gap-2.5 text-center">
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5">
+            <p className="text-[11px] text-slate-600">Hasil Hari Ini</p>
+            <p
+              className={`mt-0.5 font-display text-base font-semibold tabular-nums ${
+                counters.todayRealPnl > 0
+                  ? "text-emerald-700"
+                  : counters.todayRealPnl < 0
+                    ? "text-red-700"
+                    : "text-slate-900"
+              }`}
+            >
+              {fmtUsd(counters.todayRealPnl)}
+            </p>
+            <p className="text-[11px] tabular-nums text-slate-600">
+              {counters.todayTradeCount} trade hari ini
+            </p>
+          </div>
+
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5">
+            <p className="text-[11px] text-slate-600">
+              {isDanger ? "Batas Rugi Harian" : "Target Harian"}
+            </p>
+            <p className="mt-0.5 font-display text-base font-semibold tabular-nums text-slate-900">
+              {isDanger
+                ? `-$${counters.dailyMaxLossUsd.toFixed(2)}`
+                : `+$${counters.dailyTargetUsd.toFixed(2)}`}
+            </p>
+            <p className="text-[11px] tabular-nums text-slate-600">
+              {isDanger
+                ? "Sisa aman $0.00"
+                : `${counters.dailyProgressPct}% tercapai`}
+            </p>
+          </div>
+
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5">
+            <p className="text-[11px] text-slate-600">Maks Rugi/Trade</p>
+            <p className="mt-0.5 font-display text-base font-semibold tabular-nums text-slate-900">
+              -${counters.oneRUsd.toFixed(2)}
+            </p>
+            <p className="text-[11px] tabular-nums text-slate-600">
+              Modal ${counters.effectiveCapital.toFixed(0)}
+            </p>
+          </div>
+        </div>
+
+        {/* Optional Browser / PWA Notification Opt-in */}
+        {notifPermission === "default" ? (
+          <div className="flex items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
+            <span className="text-slate-600">
+              Aktifkan notifikasi otomatis di HP / browser saat target atau
+              batas rugi harian ($) terlewati?
+            </span>
+            <button
+              type="button"
+              onClick={onRequestNotifPermission}
+              className="cursor-pointer shrink-0 inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            >
+              <Bell aria-hidden="true" className="h-3.5 w-3.5 text-[#0F766E]" />
+              <span>Aktifkan</span>
+            </button>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              onAcknowledge();
+              onOpenTargetSettings();
+            }}
+            className="cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+          >
+            Atur Target ($)
+          </button>
+          <button
+            type="button"
+            onClick={onAcknowledge}
+            className="cursor-pointer rounded-md bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:bg-[#115E59] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+          >
+            Siap, Jaga Disiplin Hari Ini
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
+  );
+}
 
 interface TargetGuardrailStripProps {
   counters: DisciplineCounters;
@@ -129,63 +378,17 @@ export function TargetGuardrailStrip({
       aria-label="Progress dan status target harian, mingguan, dan bulanan"
       className="space-y-3"
     >
-      {/* Circuit-breaker lockout alert if daily -2R loss limit is breached */}
-      {counters.isDailyLockedOut ? (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
-        >
-          <ShieldAlert
-            aria-hidden="true"
-            className="mt-0.5 h-4 w-4 shrink-0 text-red-700"
-          />
-          <div>
-            <p className="font-semibold">
-              Batas Stop Loss Harian (-{counters.dailyMaxLossR}R / -
-              {fmtUsd(counters.dailyMaxLossUsd, false)}) Tercapai
-            </p>
-            <p className="mt-0.5 text-red-700">
-              Real PnL hari ini {fmtUsd(counters.todayRealPnl)} ({counters.todayR}
-              R). Hentikan eksekusi uang asli hari ini untuk mencegah revenge
-              trade; gunakan hanya akun voucher bila ada setup A+.
-            </p>
-          </div>
-        </div>
-      ) : counters.realLossStreakCount >= 2 ? (
-        <div
-          role="status"
-          className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-[#B45309]"
-        >
-          <AlertTriangle
-            aria-hidden="true"
-            className="mt-0.5 h-4 w-4 shrink-0"
-          />
-          <div>
-            <span className="font-semibold">
-              Peringatan Tilt ({counters.realLossStreakCount}x Loss Uang Asli
-              Beruntun):{" "}
-            </span>
-            <span>
-              Turunkan risiko ke 0.5R (${(counters.oneRUsd * 0.5).toFixed(2)})
-              pada posisi berikutnya sampai ritme kembali positif.
-            </span>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Unified 3-Period Target Progress & Status Card */}
+      {/* Unified 3-Period Target Progress & Status Card (100% Dollar-based) */}
       <div className="rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 font-display font-semibold text-slate-900">
               <Target aria-hidden="true" className="h-3.5 w-3.5 text-[#0F766E]" />
-              <span>Progress &amp; Status Target</span>
+              <span>Progress &amp; Status Target ($)</span>
             </span>
 
             <span className="rounded-sm bg-[#F0FDFA] px-2 py-0.5 font-medium tabular-nums text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
-              1R = ${counters.oneRUsd.toFixed(2)} ({counters.riskPerTradePct}% dr{" "}
-              {counters.isUsingFallbackCapital ? "Ref " : ""}$
-              {counters.effectiveCapital.toFixed(0)})
+              Maks Rugi/Trade: -${counters.oneRUsd.toFixed(2)}
             </span>
 
             <span
@@ -197,8 +400,8 @@ export function TargetGuardrailStrip({
                     : "bg-slate-100 text-slate-700 ring-slate-500/20"
               }`}
             >
-              Stop Harian -{counters.dailyMaxLossR}R: Buffer $
-              {counters.dailyBufferRemainingUsd.toFixed(2)}
+              Batas Rugi Harian -${counters.dailyMaxLossUsd.toFixed(2)} (Sisa
+              Aman ${counters.dailyBufferRemainingUsd.toFixed(2)})
             </span>
 
             {achievedCount > 0 ? (
@@ -241,7 +444,7 @@ export function TargetGuardrailStrip({
               className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
             >
               <Calculator aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Atur Target Otomatis &amp; 1R →</span>
+              <span>Atur Target &amp; Batas Rugi ($) →</span>
             </button>
           ) : null}
         </div>
@@ -313,9 +516,7 @@ export function TargetGuardrailStrip({
                 </span>
               )}
               <span>
-                {counters.todayR > 0 ? "+" : ""}
-                {counters.todayR}R / +{counters.dailyTargetR}R (
-                {counters.dailyTargetPct}%)
+                Sisa aman rugi: ${counters.dailyBufferRemainingUsd.toFixed(2)}
               </span>
             </div>
           </div>
@@ -391,9 +592,7 @@ export function TargetGuardrailStrip({
                   {counters.weekDaysLeft} hr sisa)
                 </span>
               ) : (
-                <span>
-                  +{counters.weekCurrentR}R ({counters.weeklyTargetPct}%/mgg)
-                </span>
+                <span>Target ${counters.weeklyTargetUsd.toFixed(2)} lulus</span>
               )}
             </div>
           </div>
@@ -469,9 +668,7 @@ export function TargetGuardrailStrip({
                   {counters.monthDaysLeft} hr sisa)
                 </span>
               ) : (
-                <span>
-                  +{counters.monthCurrentR}R ({counters.monthlyTargetPct}%/bln)
-                </span>
+                <span>Target ${counters.monthlyTargetUsd.toFixed(2)} lulus</span>
               )}
             </div>
           </div>
@@ -494,51 +691,38 @@ export function RiskTargetFullView({
 }: RiskTargetFullViewProps) {
   const plan = initialPlan ?? DEFAULT_TRADING_PLAN;
 
-  const hasInitialUsdOverride =
-    (plan.weekly_target_usd_override !== null &&
-      plan.weekly_target_usd_override !== undefined &&
-      Number(plan.weekly_target_usd_override) > 0) ||
-    (plan.monthly_target_usd_override !== null &&
-      plan.monthly_target_usd_override !== undefined &&
-      Number(plan.monthly_target_usd_override) > 0);
+  // Always default to Dollar ($ USDT) view first as preferred by user
+  const initialDailyUsd = counters.dailyTargetUsd > 0 ? counters.dailyTargetUsd : 5;
+  const initialWeeklyUsd =
+    counters.weeklyTargetUsd > 0 ? counters.weeklyTargetUsd : 35;
+  const initialMonthlyUsd =
+    counters.monthlyTargetUsd > 0 ? counters.monthlyTargetUsd : 150;
 
-  const initialSeedWeekly = hasInitialUsdOverride
-    ? Number(plan.weekly_target_usd_override) > 0
-      ? Number(plan.weekly_target_usd_override)
-      : (Number(plan.monthly_target_usd_override) / 30) * DAYS_PER_WEEK
-    : Number(plan.weekly_target_pct) || 10.5;
-
-  const initialDerived = deriveAutoTargets("weekly", initialSeedWeekly);
-
-  // Plan editor state
+  // Plan editor state — 100% Dollar-first
   const [baseCapOverride, setBaseCapOverride] = useState(
     plan.base_capital_override !== null && plan.base_capital_override !== undefined
       ? String(plan.base_capital_override)
       : ""
   );
-  const [riskPct, setRiskPct] = useState(String(plan.risk_per_trade_pct));
-  const [dailyMaxR, setDailyMaxR] = useState(String(plan.daily_max_loss_r));
-
-  // Auto-synced Target Unit ($ USDT vs % Modal) & 3 linked inputs
-  const [targetUnit, setTargetUnit] = useState<"usd" | "pct">(
-    hasInitialUsdOverride ? "usd" : "pct"
+  const [maxLossPerTradeUsdInput, setMaxLossPerTradeUsdInput] = useState(
+    fmtInputNumber(counters.oneRUsd > 0 ? counters.oneRUsd : 2)
   );
+  const [maxLossDailyUsdInput, setMaxLossDailyUsdInput] = useState(
+    fmtInputNumber(counters.dailyMaxLossUsd > 0 ? counters.dailyMaxLossUsd : 5)
+  );
+
+  // Auto-synced Target Unit ($ USDT default, optional % Modal) & 3 linked inputs
+  const [targetUnit, setTargetUnit] = useState<"usd" | "pct">("usd");
   const [activePeriodSource, setActivePeriodSource] =
     useState<TargetPeriodKey>("monthly");
   const [dailyTargetInput, setDailyTargetInput] = useState(
-    fmtInputNumber(initialDerived.daily)
+    fmtInputNumber(initialDailyUsd)
   );
   const [weeklyTargetInput, setWeeklyTargetInput] = useState(
-    fmtInputNumber(initialDerived.weekly)
+    fmtInputNumber(initialWeeklyUsd)
   );
   const [monthlyTargetInput, setMonthlyTargetInput] = useState(
-    fmtInputNumber(
-      hasInitialUsdOverride && Number(plan.monthly_target_usd_override) > 0
-        ? Number(plan.monthly_target_usd_override)
-        : !hasInitialUsdOverride && Number(plan.monthly_target_pct) > 0
-          ? Number(plan.monthly_target_pct)
-          : initialDerived.monthly
-    )
+    fmtInputNumber(initialMonthlyUsd)
   );
 
   const [makerFeePct, setMakerFeePct] = useState(String(plan.maker_fee_pct));
@@ -546,11 +730,15 @@ export function RiskTargetFullView({
   const [saving, setSaving] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
 
-  // Interactive 1R Futures Position Size & Anti-Fee Calculator state
+  // Interactive Dollar ($) Futures Position Size & Anti-Fee Calculator state
   const [calcMode, setCalcMode] = useState<"pct" | "price">("pct");
-  const [riskMultiplierR, setRiskMultiplierR] = useState("1");
+  const [calcRiskUsd, setCalcRiskUsd] = useState(
+    fmtInputNumber(counters.oneRUsd > 0 ? counters.oneRUsd : 2)
+  );
   const [slDistancePct, setSlDistancePct] = useState("2.0");
-  const [targetRr, setTargetRr] = useState("2.0");
+  const [targetProfitUsd, setTargetProfitUsd] = useState(
+    fmtInputNumber((counters.oneRUsd > 0 ? counters.oneRUsd : 2) * 2)
+  );
   const [entryPrice, setEntryPrice] = useState("95000");
   const [stopPrice, setStopPrice] = useState("93100");
   const [tpPrice, setTpPrice] = useState("98800");
@@ -564,14 +752,23 @@ export function RiskTargetFullView({
       ? Number(baseCapOverride)
       : counters.effectiveCapital;
 
-  const liveOneR =
-    Math.round(liveCapital * ((Number(riskPct) || 3.5) / 100) * 100) / 100;
+  const liveMaxLossPerTradeUsd = Math.max(
+    0.1,
+    Number(maxLossPerTradeUsdInput) || counters.oneRUsd || 2
+  );
+  const liveMaxLossDailyUsd = Math.max(
+    liveMaxLossPerTradeUsd * 0.5,
+    Number(maxLossDailyUsdInput) || liveMaxLossPerTradeUsd * 2
+  );
 
   // Handle typing into ANY ONE of Harian / Mingguan / Bulanan -> auto-calculate the other two
   function handleTargetInputChange(source: TargetPeriodKey, rawText: string) {
     setActivePeriodSource(source);
     const parsed = Number(rawText);
-    const validNum = rawText.trim() !== "" && Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    const validNum =
+      rawText.trim() !== "" && Number.isFinite(parsed) && parsed > 0
+        ? parsed
+        : 0;
     const derived = deriveAutoTargets(source, validNum);
 
     if (source === "daily") {
@@ -589,7 +786,7 @@ export function RiskTargetFullView({
     }
   }
 
-  // Switch between Nominal ($ USDT) and Persentase (% Modal) while preserving equivalent target value
+  // Switch between Nominal ($ USDT) and Persentase (% Modal)
   function handleSwitchTargetUnit(nextUnit: "usd" | "pct") {
     if (nextUnit === targetUnit) return;
     const currentRaw =
@@ -613,20 +810,16 @@ export function RiskTargetFullView({
     setMonthlyTargetInput(converted > 0 ? fmtInputNumber(derived.monthly) : "");
   }
 
-  function handleApplyPreset(dailyPctVal: number, riskPctVal: string) {
-    setRiskPct(riskPctVal);
+  function handleApplyDollarPreset(dailyUsdVal: number) {
+    setTargetUnit("usd");
     setActivePeriodSource("daily");
-    const seed =
-      targetUnit === "usd"
-        ? (dailyPctVal / 100) * liveCapital
-        : dailyPctVal;
-    const derived = deriveAutoTargets("daily", seed);
+    const derived = deriveAutoTargets("daily", dailyUsdVal);
     setDailyTargetInput(fmtInputNumber(derived.daily));
     setWeeklyTargetInput(fmtInputNumber(derived.weekly));
     setMonthlyTargetInput(fmtInputNumber(derived.monthly));
   }
 
-  // Live full-precision targets from activePeriodSource for secondary readout & saving
+  // Live full-precision targets from activePeriodSource
   const liveResolvedTargets = useMemo(() => {
     const activeVal =
       activePeriodSource === "daily"
@@ -667,8 +860,7 @@ export function RiskTargetFullView({
   ]);
 
   const sizingResult = useMemo(() => {
-    const riskR = Math.max(0.1, Number(riskMultiplierR) || 1);
-    const riskBudgetUsd = liveOneR * riskR;
+    const riskBudgetUsd = Math.max(0.1, Number(calcRiskUsd) || liveMaxLossPerTradeUsd);
     const lev = Math.max(1, Number(calcLeverage) || 20);
     const feeRatePct =
       orderExecution === "maker"
@@ -676,8 +868,7 @@ export function RiskTargetFullView({
         : Number(takerFeePct) || 0.055;
 
     let slPct = Math.max(0.05, Number(slDistancePct) || 2);
-    let rr = Math.max(0.2, Number(targetRr) || 2);
-    let direction: "LONG" | "SHORT" = "LONG";
+    let grossTargetUsd = Math.max(0.1, Number(targetProfitUsd) || riskBudgetUsd * 2);
     let qtyCoin: number | null = null;
 
     if (calcMode === "price") {
@@ -685,12 +876,11 @@ export function RiskTargetFullView({
       const sp = Number(stopPrice) || 0;
       const tp = Number(tpPrice) || 0;
       if (ep > 0 && sp > 0 && ep !== sp) {
-        direction = sp < ep ? "LONG" : "SHORT";
         slPct = (Math.abs(ep - sp) / ep) * 100;
+        const notionalTmp = slPct > 0 ? riskBudgetUsd / (slPct / 100) : 0;
         if (tp > 0) {
-          const rewardMove = Math.abs(tp - ep);
-          const riskMove = Math.abs(ep - sp);
-          rr = riskMove > 0 ? rewardMove / riskMove : rr;
+          const rewardPct = Math.abs(tp - ep) / ep;
+          grossTargetUsd = notionalTmp * rewardPct;
         }
       }
     }
@@ -707,11 +897,8 @@ export function RiskTargetFullView({
     const feeShareOfRiskPct =
       riskBudgetUsd > 0 ? (roundTripFeeUsd / riskBudgetUsd) * 100 : 0;
 
-    const grossTargetUsd = riskBudgetUsd * rr;
     const netWinAfterFeeUsd = grossTargetUsd - roundTripFeeUsd;
     const netLossAfterFeeUsd = riskBudgetUsd + roundTripFeeUsd;
-    const effectiveNetRr =
-      netLossAfterFeeUsd > 0 ? netWinAfterFeeUsd / netLossAfterFeeUsd : 0;
 
     const warnings: string[] = [];
     if (marginRequiredUsd > liveCapital) {
@@ -721,37 +908,33 @@ export function RiskTargetFullView({
     }
     if (feeShareOfRiskPct > 20) {
       warnings.push(
-        `Jebakan Fee: Estimasi fee buka-tutup ($${roundTripFeeUsd.toFixed(2)}) memakan ${feeShareOfRiskPct.toFixed(0)}% dari jatah risiko! Gunakan Limit Order (Maker) atau hindari SL terlalu sempit.`
+        `Jebakan Fee: Estimasi fee buka-tutup ($${roundTripFeeUsd.toFixed(2)}) memakan ${feeShareOfRiskPct.toFixed(0)}% dari batas rugi! Gunakan Limit Order (Maker) atau hindari SL terlalu sempit.`
       );
     }
     if (notionalUsd > 0 && notionalUsd < 5.5) {
       warnings.push(
-        `Notional posisi ($${notionalUsd.toFixed(2)}) di bawah batas minimum mayoritas kontrak futures CEX (~$5).`
+        `Ukuran posisi ($${notionalUsd.toFixed(2)}) di bawah batas minimum mayoritas kontrak futures CEX (~$5).`
       );
     }
 
     return {
-      direction,
       riskBudgetUsd,
       slPct,
-      rr,
       notionalUsd,
       marginRequiredUsd,
       qtyCoin,
       roundTripFeeUsd,
-      feeShareOfRiskPct,
       netWinAfterFeeUsd,
       netLossAfterFeeUsd,
-      effectiveNetRr,
       warnings,
     };
   }, [
     calcMode,
-    riskMultiplierR,
-    liveOneR,
+    calcRiskUsd,
+    liveMaxLossPerTradeUsd,
     liveCapital,
     slDistancePct,
-    targetRr,
+    targetProfitUsd,
     entryPrice,
     stopPrice,
     tpPrice,
@@ -761,27 +944,36 @@ export function RiskTargetFullView({
     takerFeePct,
   ]);
 
-  // 4-Week & 12-Week Compounding Projection Table
+  // 4-Week & 12-Week Compounding Projection Table (in Dollars)
   const compoundingRows = useMemo(() => {
     const wPct = Math.max(0, liveResolvedTargets.weeklyPct || 10.5) / 100;
+    const tradeRiskRatio =
+      liveCapital > 0 ? liveMaxLossPerTradeUsd / liveCapital : 0.035;
     const checkpoints = [1, 2, 4, 8, 12];
     return checkpoints.map((wk) => {
       const projected = liveCapital * Math.pow(1 + wPct, wk);
-      const nextOneR = projected * ((Number(riskPct) || 3.5) / 100);
+      const nextTradeLossCap = projected * tradeRiskRatio;
       return {
         week: wk,
         capital: projected,
         gain: projected - liveCapital,
-        oneR: nextOneR,
+        tradeLossCap: nextTradeLossCap,
       };
     });
-  }, [liveCapital, liveResolvedTargets.weeklyPct, riskPct]);
+  }, [liveCapital, liveResolvedTargets.weeklyPct, liveMaxLossPerTradeUsd]);
 
   async function handleSavePlan(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setSavedOk(false);
     try {
+      const cap = liveCapital > 0 ? liveCapital : 50;
+      const computedRiskPct =
+        Math.round(((liveMaxLossPerTradeUsd / cap) * 100) * 10000) / 10000;
+      const computedDailyMaxMultiplier =
+        Math.round((liveMaxLossDailyUsd / liveMaxLossPerTradeUsd) * 10000) /
+        10000;
+
       const weeklyPctPayload =
         Math.round((liveResolvedTargets.weeklyPct || 10.5) * 10000) / 10000;
       const monthlyPctPayload =
@@ -801,8 +993,8 @@ export function RiskTargetFullView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           baseCapitalOverride: baseCapOverride.trim() || null,
-          riskPerTradePct: Number(riskPct) || 3.5,
-          dailyMaxLossR: Number(dailyMaxR) || 2,
+          riskPerTradePct: computedRiskPct,
+          dailyMaxLossR: computedDailyMaxMultiplier,
           weeklyTargetPct: weeklyPctPayload,
           monthlyTargetPct: monthlyPctPayload,
           weeklyTargetUsdOverride: weeklyUsdPayload,
@@ -818,7 +1010,7 @@ export function RiskTargetFullView({
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2500);
       onPlanSaved(
-        `Target otomatis tersimpan: Harian $${liveResolvedTargets.dailyUsd.toFixed(2)} • Mingguan $${liveResolvedTargets.weeklyUsd.toFixed(2)} • Bulanan $${liveResolvedTargets.monthlyUsd.toFixed(2)}.`
+        `Target & Batas Rugi ($) tersimpan: Harian +$${liveResolvedTargets.dailyUsd.toFixed(2)} • Mingguan +$${liveResolvedTargets.weeklyUsd.toFixed(2)} • Bulanan +$${liveResolvedTargets.monthlyUsd.toFixed(2)} • Stop Rugi Harian -$${liveMaxLossDailyUsd.toFixed(2)}.`
       );
     } catch (err) {
       onPlanSaved(
@@ -834,24 +1026,24 @@ export function RiskTargetFullView({
       <TargetGuardrailStrip counters={counters} />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[0.98fr_1.02fr]">
-        {/* Left / First: Auto-Calculated Target (Bulanan <-> Mingguan <-> Harian) & Guardrail Form */}
+        {/* Left / First: Auto-Calculated Dollar Target (Bulanan <-> Mingguan <-> Harian) & Dollar Loss Limits */}
         <section
-          aria-label="Konfigurasi target otomatis dan batas risiko"
+          aria-label="Konfigurasi target otomatis dan batas rugi dalam dolar"
           className="rounded-lg border border-slate-200 bg-white p-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Target Otomatis (Bulanan • Mingguan • Harian)
+                Target Otomatis &amp; Batas Rugi ($ USDT)
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Masukkan salah satu saja — dua periode lainnya langsung dihitung
-                otomatis.
+                Masukkan salah satu saja (Bulanan, Mingguan, atau Harian) —
+                sisanya dihitung otomatis dalam Dolar ($).
               </p>
             </div>
             <span className="inline-flex items-center gap-1 rounded-sm bg-[#F0FDFA] px-2 py-0.5 text-[11px] font-medium text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
               <Sparkles aria-hidden="true" className="h-3 w-3" />
-              <span>Auto-Sync</span>
+              <span>Auto-Hitung ($)</span>
             </span>
           </div>
 
@@ -860,7 +1052,7 @@ export function RiskTargetFullView({
             <div className="rounded-lg border border-slate-200 bg-slate-50/75 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-700">
-                  Satuan Input Target
+                  Target Profit
                 </span>
 
                 <div
@@ -879,7 +1071,7 @@ export function RiskTargetFullView({
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    Nominal ($ USDT)
+                    Dolar ($ USDT)
                   </button>
                   <button
                     type="button"
@@ -892,7 +1084,7 @@ export function RiskTargetFullView({
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    Persentase (% Modal)
+                    Persen (%)
                   </button>
                 </div>
               </div>
@@ -958,13 +1150,8 @@ export function RiskTargetFullView({
                   </div>
                   <p className="mt-1.5 text-[11px] tabular-nums text-slate-600">
                     {targetUnit === "usd"
-                      ? `≈ ${liveResolvedTargets.monthlyPct.toFixed(1)}% modal`
-                      : `≈ $${liveResolvedTargets.monthlyUsd.toFixed(2)}`}{" "}
-                    • +
-                    {liveOneR > 0
-                      ? (liveResolvedTargets.monthlyUsd / liveOneR).toFixed(1)
-                      : "0"}
-                    R
+                      ? `≈ ${liveResolvedTargets.monthlyPct.toFixed(1)}% dr modal`
+                      : `≈ $${liveResolvedTargets.monthlyUsd.toFixed(2)}`}
                   </p>
                 </div>
 
@@ -1027,13 +1214,8 @@ export function RiskTargetFullView({
                   </div>
                   <p className="mt-1.5 text-[11px] tabular-nums text-slate-600">
                     {targetUnit === "usd"
-                      ? `≈ ${liveResolvedTargets.weeklyPct.toFixed(1)}% modal`
-                      : `≈ $${liveResolvedTargets.weeklyUsd.toFixed(2)}`}{" "}
-                    • +
-                    {liveOneR > 0
-                      ? (liveResolvedTargets.weeklyUsd / liveOneR).toFixed(1)
-                      : "0"}
-                    R
+                      ? `≈ ${liveResolvedTargets.weeklyPct.toFixed(1)}% dr modal`
+                      : `≈ $${liveResolvedTargets.weeklyUsd.toFixed(2)}`}
                   </p>
                 </div>
 
@@ -1096,33 +1278,27 @@ export function RiskTargetFullView({
                   </div>
                   <p className="mt-1.5 text-[11px] tabular-nums text-slate-600">
                     {targetUnit === "usd"
-                      ? `≈ ${liveResolvedTargets.dailyPct.toFixed(2)}% modal`
-                      : `≈ $${liveResolvedTargets.dailyUsd.toFixed(2)}`}{" "}
-                    • +
-                    {liveOneR > 0
-                      ? (liveResolvedTargets.dailyUsd / liveOneR).toFixed(1)
-                      : "0"}
-                    R
+                      ? `≈ ${liveResolvedTargets.dailyPct.toFixed(2)}% dr modal`
+                      : `≈ $${liveResolvedTargets.dailyUsd.toFixed(2)}`}
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <span className="text-[11px] text-slate-500">
-                  Basis otomatis: 1 Minggu = 7 Hari • 1 Bulan = 30 Hari
+                  1 Minggu = 7 Hari • 1 Bulan = 30 Hari
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { label: "Konservatif (30%/bln)", dailyPct: 1.0, r: "2.0" },
-                    { label: "Ideal (45%/bln)", dailyPct: 1.5, r: "3.5" },
-                    { label: "Agresif (75%/bln)", dailyPct: 2.5, r: "5.0" },
+                    { label: "$3/hr ($90/bln)", dailyUsd: 3 },
+                    { label: "$5/hr ($150/bln)", dailyUsd: 5 },
+                    { label: "$10/hr ($300/bln)", dailyUsd: 10 },
+                    { label: "$25/hr ($750/bln)", dailyUsd: 25 },
                   ].map((preset) => (
                     <button
                       key={preset.label}
                       type="button"
-                      onClick={() =>
-                        handleApplyPreset(preset.dailyPct, preset.r)
-                      }
+                      onClick={() => handleApplyDollarPreset(preset.dailyUsd)}
                       className="cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                     >
                       {preset.label}
@@ -1130,15 +1306,111 @@ export function RiskTargetFullView({
                   ))}
                 </div>
               </div>
+
+              {/* Live Auto-Reminder Dollar Thresholds Summary */}
+              <div className="rounded-md border border-slate-200 bg-white px-3 py-2.5 text-[11px] space-y-1.5">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <BellRing
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 text-[#0F766E]"
+                  />
+                  <span>Reminder Otomatis Jurnal (Dalam Dolar $)</span>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 tabular-nums text-slate-600">
+                  <div className="flex items-center justify-between rounded-sm bg-emerald-50/70 px-2 py-1 text-emerald-800">
+                    <span>Ingatkan Kunci Profit:</span>
+                    <strong className="font-semibold">
+                      +${liveResolvedTargets.dailyUsd.toFixed(2)} / hari
+                    </strong>
+                  </div>
+                  <div className="flex items-center justify-between rounded-sm bg-red-50/70 px-2 py-1 text-red-800">
+                    <span>Ingatkan Stop Rugi:</span>
+                    <strong className="font-semibold">
+                      -${liveMaxLossDailyUsd.toFixed(2)} / hari
+                    </strong>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            {/* Base Capital + Risk Guardrails */}
+            {/* Dollar Loss Limits (Per-Trade & Per-Day) */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="plan-max-loss-trade-usd"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Maksimal Rugi per 1x Trade ($ USDT)
+                </label>
+                <div className="relative">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                  >
+                    $
+                  </span>
+                  <input
+                    id="plan-max-loss-trade-usd"
+                    type="number"
+                    step="any"
+                    min="0.1"
+                    value={maxLossPerTradeUsdInput}
+                    onChange={(e) => {
+                      setMaxLossPerTradeUsdInput(e.target.value);
+                      setCalcRiskUsd(e.target.value);
+                    }}
+                    placeholder="2.00"
+                    className={`${INPUT_CLASS} pl-6 tabular-nums`}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] tabular-nums text-slate-500">
+                  ≈{" "}
+                  {liveCapital > 0
+                    ? ((liveMaxLossPerTradeUsd / liveCapital) * 100).toFixed(1)
+                    : "0"}
+                  % dari modal
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="plan-max-loss-daily-usd"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Batas Stop Rugi Sehari ($ USDT)
+                </label>
+                <div className="relative">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                  >
+                    $
+                  </span>
+                  <input
+                    id="plan-max-loss-daily-usd"
+                    type="number"
+                    step="any"
+                    min="0.1"
+                    value={maxLossDailyUsdInput}
+                    onChange={(e) => setMaxLossDailyUsdInput(e.target.value)}
+                    placeholder="5.00"
+                    className={`${INPUT_CLASS} pl-6 tabular-nums`}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Otomatis muncul reminder stop jika rugi harian melewati angka
+                  ini
+                </p>
+              </div>
+            </div>
+
+            {/* Base Capital */}
             <div>
               <label
                 htmlFor="plan-base-cap"
                 className="block text-xs font-medium text-slate-700 mb-1"
               >
-                Patokan Modal Uang Asli (USDT)
+                Patokan Modal Uang Asli ($ USDT)
               </label>
               <input
                 id="plan-base-cap"
@@ -1154,46 +1426,6 @@ export function RiskTargetFullView({
                 Kosongkan agar mengikuti ekuitas live, atau isi misal{" "}
                 <code>50</code> / <code>100</code> untuk mengunci patokan modal.
               </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="plan-risk-pct"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Risiko per Trade / 1R (%)
-                </label>
-                <input
-                  id="plan-risk-pct"
-                  type="number"
-                  step="0.1"
-                  min="0.2"
-                  max="50"
-                  value={riskPct}
-                  onChange={(e) => setRiskPct(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="plan-daily-max-r"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Batas Stop Loss Harian (R)
-                </label>
-                <input
-                  id="plan-daily-max-r"
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  max="20"
-                  value={dailyMaxR}
-                  onChange={(e) => setDailyMaxR(e.target.value)}
-                  className={`${INPUT_CLASS} tabular-nums`}
-                />
-              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1251,26 +1483,26 @@ export function RiskTargetFullView({
                 <span>
                   {savedOk
                     ? "Tersimpan ke Cloud"
-                    : "Simpan Target Otomatis & Parameter 1R"}
+                    : "Simpan Target & Batas Rugi ($)"}
                 </span>
               </button>
             </div>
           </form>
         </section>
 
-        {/* Right / Second: Interactive 1R Position Size & Anti-Fee Calculator */}
+        {/* Right / Second: Interactive Dollar ($) Position Size & Anti-Fee Calculator */}
         <section
-          aria-label="Kalkulator ukuran posisi futures"
+          aria-label="Kalkulator ukuran posisi futures dalam dolar"
           className="rounded-lg border border-slate-200 bg-white overflow-hidden"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
             <div>
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Kalkulator Position Size 1R &amp; Anti-Jebakan Fee
+                Kalkulator Ukuran Posisi &amp; Estimasi Fee ($)
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Hitung notional &amp; margin yang tepat sebelum entry agar loss
-                maksimal terkunci di 1R
+                Hitung berapa ukuran posisi &amp; margin agar rugi saat kena SL
+                sesuai batas Dolar ($) kamu
               </p>
             </div>
 
@@ -1309,31 +1541,45 @@ export function RiskTargetFullView({
           </div>
 
           <div className="p-5 space-y-4">
-            {/* Risk unit R selector + Order Execution */}
+            {/* Dollar Risk Budget + Order Execution */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <span className="block text-xs font-medium text-slate-700 mb-1">
-                  Jatah Risiko Posisi Ini (1R = ${liveOneR.toFixed(2)})
-                </span>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[
-                    { r: "0.5", label: "0.5R" },
-                    { r: "1", label: "1R" },
-                    { r: "1.5", label: "1.5R" },
-                    { r: "2", label: "2R" },
-                  ].map((opt) => (
+                <label
+                  htmlFor="calc-risk-usd"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Siap Rugi jika Kena SL ($ USDT)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                    >
+                      $
+                    </span>
+                    <input
+                      id="calc-risk-usd"
+                      type="number"
+                      step="any"
+                      min="0.1"
+                      value={calcRiskUsd}
+                      onChange={(e) => setCalcRiskUsd(e.target.value)}
+                      className={`${INPUT_CLASS} pl-6 font-semibold tabular-nums`}
+                    />
+                  </div>
+                  {["1", "2", "5", "10"].map((presetUsd) => (
                     <button
-                      key={opt.r}
+                      key={presetUsd}
                       type="button"
-                      aria-pressed={riskMultiplierR === opt.r}
-                      onClick={() => setRiskMultiplierR(opt.r)}
-                      className={`cursor-pointer rounded-md border py-1.5 text-xs font-medium tabular-nums transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                        riskMultiplierR === opt.r
+                      onClick={() => setCalcRiskUsd(presetUsd)}
+                      className={`cursor-pointer rounded-md border px-2 py-2 text-xs font-medium tabular-nums transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                        calcRiskUsd === presetUsd
                           ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E] font-semibold"
                           : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                       }`}
                     >
-                      {opt.label}
+                      ${presetUsd}
                     </button>
                   ))}
                 </div>
@@ -1341,14 +1587,14 @@ export function RiskTargetFullView({
 
               <div>
                 <span className="block text-xs font-medium text-slate-700 mb-1">
-                  Eksekusi Order (Dampak Fee)
+                  Tipe Order (Dampak Fee)
                 </span>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
                     aria-pressed={orderExecution === "maker"}
                     onClick={() => setOrderExecution("maker")}
-                    className={`cursor-pointer rounded-md border py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                    className={`cursor-pointer rounded-md border py-2 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
                       orderExecution === "maker"
                         ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E] font-semibold"
                         : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
@@ -1360,7 +1606,7 @@ export function RiskTargetFullView({
                     type="button"
                     aria-pressed={orderExecution === "taker"}
                     onClick={() => setOrderExecution("taker")}
-                    className={`cursor-pointer rounded-md border py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                    className={`cursor-pointer rounded-md border py-2 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
                       orderExecution === "taker"
                         ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E] font-semibold"
                         : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
@@ -1393,20 +1639,28 @@ export function RiskTargetFullView({
                 </div>
                 <div>
                   <label
-                    htmlFor="calc-rr"
+                    htmlFor="calc-tp-usd"
                     className="block text-xs font-medium text-slate-700 mb-1"
                   >
-                    Target Risk:Reward (R)
+                    Target Untung TP ($)
                   </label>
-                  <input
-                    id="calc-rr"
-                    type="number"
-                    step="0.1"
-                    min="0.5"
-                    value={targetRr}
-                    onChange={(e) => setTargetRr(e.target.value)}
-                    className={`${INPUT_CLASS} tabular-nums`}
-                  />
+                  <div className="relative">
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400"
+                    >
+                      $
+                    </span>
+                    <input
+                      id="calc-tp-usd"
+                      type="number"
+                      step="any"
+                      min="0.1"
+                      value={targetProfitUsd}
+                      onChange={(e) => setTargetProfitUsd(e.target.value)}
+                      className={`${INPUT_CLASS} pl-6 tabular-nums`}
+                    />
+                  </div>
                 </div>
                 <div>
                   <label
@@ -1496,12 +1750,12 @@ export function RiskTargetFullView({
               </div>
             )}
 
-            {/* Output Readout */}
+            {/* Output Readout (100% Dollar) */}
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="rounded-md border border-[#99F6E4] bg-[#F0FDFA] p-3">
                   <p className="text-[11px] font-medium text-[#0F766E]">
-                    Position Size (Notional)
+                    Ukuran Posisi (Notional)
                   </p>
                   <p className="mt-0.5 font-display text-lg font-semibold tabular-nums text-slate-900">
                     ${sizingResult.notionalUsd.toFixed(2)}
@@ -1512,7 +1766,7 @@ export function RiskTargetFullView({
                     </p>
                   ) : (
                     <p className="text-[11px] tabular-nums text-slate-600">
-                      SL {sizingResult.slPct.toFixed(2)}%
+                      Jarak SL {sizingResult.slPct.toFixed(2)}%
                     </p>
                   )}
                 </div>
@@ -1531,25 +1785,25 @@ export function RiskTargetFullView({
 
                 <div className="rounded-md border border-slate-200 bg-white p-3">
                   <p className="text-[11px] font-medium text-slate-600">
-                    Net Rugi jika SL (+Fee)
+                    Rugi Bersih jika SL
                   </p>
                   <p className="mt-0.5 font-display text-lg font-semibold tabular-nums text-red-700">
                     -${sizingResult.netLossAfterFeeUsd.toFixed(2)}
                   </p>
                   <p className="text-[11px] tabular-nums text-slate-600">
-                    Fee: ${sizingResult.roundTripFeeUsd.toFixed(2)}
+                    Termasuk Fee ${sizingResult.roundTripFeeUsd.toFixed(2)}
                   </p>
                 </div>
 
                 <div className="rounded-md border border-slate-200 bg-white p-3">
                   <p className="text-[11px] font-medium text-slate-600">
-                    Net Profit jika TP
+                    Untung Bersih jika TP
                   </p>
                   <p className="mt-0.5 font-display text-lg font-semibold tabular-nums text-emerald-700">
                     +${Math.max(0, sizingResult.netWinAfterFeeUsd).toFixed(2)}
                   </p>
                   <p className="text-[11px] tabular-nums text-slate-600">
-                    Real R:R 1:{sizingResult.effectiveNetRr.toFixed(2)}
+                    Bersih dipotong Fee
                   </p>
                 </div>
               </div>
@@ -1575,8 +1829,8 @@ export function RiskTargetFullView({
             {/* Compounding Projection Table */}
             <div className="pt-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 mb-2">
-                Proyeksi Compounding Modal ${liveCapital.toFixed(0)} (+
-                {liveResolvedTargets.weeklyPct.toFixed(1)}%/Minggu)
+                Proyeksi Pertumbuhan Modal ${liveCapital.toFixed(0)} (+$
+                {liveResolvedTargets.weeklyUsd.toFixed(2)}/Minggu)
               </h3>
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="min-w-full divide-y divide-slate-200 text-xs">
@@ -1592,19 +1846,19 @@ export function RiskTargetFullView({
                         scope="col"
                         className="px-3 py-2 text-right font-medium text-slate-600"
                       >
-                        Estimasi Ekuitas
+                        Estimasi Modal
                       </th>
                       <th
                         scope="col"
                         className="px-3 py-2 text-right font-medium text-slate-600"
                       >
-                        Pertumbuhan Bersih
+                        Profit Terkumpul
                       </th>
                       <th
                         scope="col"
                         className="px-3 py-2 text-right font-medium text-slate-600"
                       >
-                        Jatah 1R Baru
+                        Maks Rugi/Trade
                       </th>
                     </tr>
                   </thead>
@@ -1621,7 +1875,7 @@ export function RiskTargetFullView({
                           +${row.gain.toFixed(2)}
                         </td>
                         <td className="px-3 py-2 text-right tabular-nums text-slate-600">
-                          ${row.oneR.toFixed(2)}/trade
+                          -${row.tradeLossCap.toFixed(2)}/trade
                         </td>
                       </tr>
                     ))}
