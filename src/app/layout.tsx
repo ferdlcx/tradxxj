@@ -15,9 +15,9 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "TradxxJ — Multi-CEX & Voucher Ledger",
+  title: "TradxxJ — Dompet Target, Kas & Portofolio Crypto/Fiat Live",
   description:
-    "Buku besar jurnal trading crypto multi-CEX dengan pemisahan Real Cashflow PnL dan Bonus Voucher / Trial Fund.",
+    "Dompet target trading, pencatatan uang masuk/keluar mudah, dan pelacak aset Fiat & Crypto realtime dari CoinGecko.",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",

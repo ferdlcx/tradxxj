@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { JournalDashboard } from "@/components/JournalDashboard";
+import { unpackAssetsFromMetadata } from "@/lib/coingecko";
 import type {
   Cashflow,
   CexAccount,
@@ -22,7 +23,7 @@ export default async function HomePage() {
   }
 
   // Parallel server-side fetches (no waterfalls)
-  const [accountsRes, vouchersRes, tradesRes, cashflowsRes, planRes] =
+  const [accountsRes, vouchersRes, tradesRes, cashflowsRes, planRes, userRes] =
     await Promise.all([
       supabase
         .from("cex_accounts")
@@ -41,13 +42,18 @@ export default async function HomePage() {
         .from("cashflows")
         .select("*")
         .order("occurred_at", { ascending: false })
-        .limit(200),
+        .limit(500),
       supabase
         .from("trading_plans")
         .select("*")
         .eq("user_id", claims.sub)
         .maybeSingle(),
+      supabase.auth.getUser(),
     ]);
+
+  const initialAssets = unpackAssetsFromMetadata(
+    userRes.data.user?.user_metadata?.tradxxj_assets_v1
+  );
 
   return (
     <JournalDashboard
@@ -57,6 +63,7 @@ export default async function HomePage() {
       initialTrades={(tradesRes.data ?? []) as Trade[]}
       initialCashflows={(cashflowsRes.data ?? []) as Cashflow[]}
       initialPlan={(planRes.data as TradingPlan | null) ?? null}
+      initialAssets={initialAssets}
     />
   );
 }

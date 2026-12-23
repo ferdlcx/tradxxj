@@ -334,13 +334,84 @@ export function DailyRrReminderModal({
   );
 }
 
+function PocketRing({
+  pct,
+  status,
+}: {
+  pct: number;
+  status: TargetPeriodStatus;
+}) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const size = 52;
+  const strokeWidth = 5;
+  const r = (size - strokeWidth) / 2;
+  const circ = 2 * Math.PI * r;
+  const dashOffset =
+    status === "locked_out"
+      ? 0
+      : status === "deficit"
+        ? circ * 0.85
+        : circ - (clamped / 100) * circ;
+
+  const strokeColor =
+    status === "achieved"
+      ? "#059669"
+      : status === "locked_out"
+        ? "#DC2626"
+        : status === "deficit"
+          ? "#D97706"
+          : status === "idle"
+            ? "#CBD5E1"
+            : "#0F766E";
+
+  return (
+    <div className="relative inline-flex h-13 w-13 shrink-0 items-center justify-center">
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        className="-rotate-90"
+        aria-hidden="true"
+      >
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke="#F1F5F9"
+          strokeWidth={strokeWidth}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={dashOffset}
+          className="transition-all duration-300 motion-reduce:transition-none"
+        />
+      </svg>
+      <span className="absolute text-[10px] font-bold tabular-nums text-slate-800">
+        {status === "achieved"
+          ? "100%"
+          : `${Math.max(0, Math.round(pct))}%`}
+      </span>
+    </div>
+  );
+}
+
 interface TargetGuardrailStripProps {
   counters: DisciplineCounters;
+  usdToIdr?: number;
   onOpenRiskTab?: () => void;
 }
 
 export function TargetGuardrailStrip({
   counters,
+  usdToIdr = 16250,
   onOpenRiskTab,
 }: TargetGuardrailStripProps) {
   const dailyMeta = getStatusMeta(counters.dailyStatus, counters.todayTradeCount);
@@ -373,306 +444,193 @@ export function TargetGuardrailStrip({
     counters.monthlyStatus,
   ].filter((s) => s === "achieved").length;
 
+  const fmtRp = (usd: number) =>
+    `Rp ${Math.round(Math.abs(usd) * usdToIdr).toLocaleString("id-ID")}`;
+
+  const pockets = [
+    {
+      key: "daily",
+      title: "Kantong Harian",
+      subtitle: `${counters.todayTradeCount} transaksi hari ini`,
+      pnlUsd: counters.todayRealPnl,
+      targetUsd: counters.dailyTargetUsd,
+      pct: counters.dailyProgressPct,
+      barPct: dailyBarPct,
+      status: counters.dailyStatus,
+      meta: dailyMeta,
+      surplusUsd: counters.dailySurplusUsd,
+      remainingUsd: counters.dailyRemainingUsd,
+      rightHint: `Aman rugi $${counters.dailyBufferRemainingUsd.toFixed(2)}`,
+    },
+    {
+      key: "weekly",
+      title: "Kantong Mingguan",
+      subtitle: `${counters.weekTradeCount} transaksi minggu ini`,
+      pnlUsd: counters.weekRealPnl,
+      targetUsd: counters.weeklyTargetUsd,
+      pct: counters.weeklyProgressPct,
+      barPct: weekBarPct,
+      status: counters.weeklyStatus,
+      meta: weeklyMeta,
+      surplusUsd: counters.weeklySurplusUsd,
+      remainingUsd: counters.weeklyRemainingUsd,
+      rightHint:
+        counters.weeklyRemainingUsd > 0
+          ? `~$${counters.weeklyPacePerDayUsd.toFixed(2)}/hr (${counters.weekDaysLeft} hr)`
+          : "Kantong penuh!",
+    },
+    {
+      key: "monthly",
+      title: "Kantong Bulanan",
+      subtitle: `${counters.monthTradeCount} transaksi bulan ini`,
+      pnlUsd: counters.monthRealPnl,
+      targetUsd: counters.monthlyTargetUsd,
+      pct: counters.monthlyProgressPct,
+      barPct: monthBarPct,
+      status: counters.monthlyStatus,
+      meta: monthlyMeta,
+      surplusUsd: counters.monthlySurplusUsd,
+      remainingUsd: counters.monthlyRemainingUsd,
+      rightHint:
+        counters.monthlyRemainingUsd > 0
+          ? `~$${counters.monthlyPacePerDayUsd.toFixed(2)}/hr (${counters.monthDaysLeft} hr)`
+          : "Kantong penuh!",
+    },
+  ] as const;
+
   return (
     <section
-      aria-label="Progress dan status target harian, mingguan, dan bulanan"
-      className="space-y-3"
+      aria-label="Kantong dompet target harian, mingguan, dan bulanan"
+      className="space-y-3.5"
     >
-      {/* Unified 3-Period Target Progress & Status Card (100% Dollar-based) */}
-      <div className="rounded-lg border border-slate-200 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-display font-semibold text-slate-900">
-              <Target aria-hidden="true" className="h-3.5 w-3.5 text-[#0F766E]" />
-              <span>Progress &amp; Status Target ($)</span>
+      {/* Top Pocket Strip Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-display text-sm font-semibold text-slate-900">
+            <Target aria-hidden="true" className="h-4 w-4 text-[#0F766E]" />
+            <span>Kantong Dompet Target</span>
+          </span>
+
+          <span className="rounded-full bg-[#F0FDFA] px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
+            Maks Rugi/Trade -${counters.oneRUsd.toFixed(2)}
+          </span>
+
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset ${
+              counters.isDailyLockedOut
+                ? "bg-red-50 text-red-700 ring-red-600/20"
+                : counters.dailyLossUsedPct >= 50
+                  ? "bg-amber-50 text-[#B45309] ring-amber-600/20"
+                  : "bg-white text-slate-700 ring-slate-200"
+            }`}
+          >
+            Stop Rugi Harian -${counters.dailyMaxLossUsd.toFixed(2)} (Sisa Aman $
+            {counters.dailyBufferRemainingUsd.toFixed(2)})
+          </span>
+
+          {achievedCount > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+              <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+              <span>{achievedCount}/3 Kantong Penuh</span>
             </span>
-
-            <span className="rounded-sm bg-[#F0FDFA] px-2 py-0.5 font-medium tabular-nums text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
-              Maks Rugi/Trade: -${counters.oneRUsd.toFixed(2)}
-            </span>
-
-            <span
-              className={`rounded-sm px-2 py-0.5 font-medium tabular-nums ring-1 ring-inset ${
-                counters.isDailyLockedOut
-                  ? "bg-red-50 text-red-700 ring-red-600/20"
-                  : counters.dailyLossUsedPct >= 50
-                    ? "bg-amber-50 text-[#B45309] ring-amber-600/20"
-                    : "bg-slate-100 text-slate-700 ring-slate-500/20"
-              }`}
-            >
-              Batas Rugi Harian -${counters.dailyMaxLossUsd.toFixed(2)} (Sisa
-              Aman ${counters.dailyBufferRemainingUsd.toFixed(2)})
-            </span>
-
-            {achievedCount > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-sm bg-emerald-50 px-2 py-0.5 font-medium tabular-nums text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-                <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
-                <span>{achievedCount}/3 Target Tercapai</span>
-              </span>
-            ) : null}
-
-            {counters.skillStreakCount > 0 ? (
-              <span
-                className={`rounded-sm px-2 py-0.5 font-medium tabular-nums ring-1 ring-inset ${
-                  counters.skillStreakType === "win"
-                    ? "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
-                    : "bg-amber-50 text-[#B45309] ring-amber-600/20"
-                }`}
-              >
-                Streak: {counters.skillStreakCount}
-                {counters.skillStreakType === "win" ? "W ↑" : "L ↓"}
-              </span>
-            ) : null}
-
-            {counters.totalFeesPaid > 0 ? (
-              <span
-                className={`rounded-sm px-2 py-0.5 font-medium tabular-nums ring-1 ring-inset ${
-                  counters.feeDragPct > 25
-                    ? "bg-red-50 text-red-700 ring-red-600/20"
-                    : "bg-slate-100 text-slate-700 ring-slate-500/20"
-                }`}
-              >
-                Fee: ${counters.totalFeesPaid.toFixed(2)} ({counters.feeDragPct}%)
-              </span>
-            ) : null}
-          </div>
-
-          {onOpenRiskTab ? (
-            <button
-              type="button"
-              onClick={onOpenRiskTab}
-              className="cursor-pointer inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
-            >
-              <Calculator aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Atur Target &amp; Batas Rugi ($) →</span>
-            </button>
           ) : null}
         </div>
 
-        <div className="grid grid-cols-1 divide-y divide-slate-100 md:grid-cols-3 md:divide-x md:divide-y-0">
-          {/* Track 1: Daily Target & Status */}
-          <div className="px-5 py-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-700">
-                Harian{" "}
-                <span className="font-normal text-slate-500 tabular-nums">
-                  ({counters.todayTradeCount} trade)
-                </span>
-              </span>
-              <span
-                className={`inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${dailyMeta.badgeClass}`}
-              >
-                {dailyMeta.label}
-              </span>
-            </div>
+        {onOpenRiskTab ? (
+          <button
+            type="button"
+            onClick={onOpenRiskTab}
+            className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-[#F0FDFA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] shadow-2xs"
+          >
+            <Calculator aria-hidden="true" className="h-3.5 w-3.5" />
+            <span>Ubah Target Dompet ($)</span>
+          </button>
+        ) : null}
+      </div>
 
-            <div className="flex items-baseline justify-between gap-2 tabular-nums">
-              <div className="text-sm font-semibold">
-                <span
-                  className={
-                    counters.todayRealPnl > 0
-                      ? "text-emerald-700"
-                      : counters.todayRealPnl < 0
-                        ? "text-red-700"
-                        : "text-slate-900"
-                  }
-                >
-                  {fmtUsd(counters.todayRealPnl)}
-                </span>{" "}
-                <span className="text-xs font-normal text-slate-500">
-                  / ${counters.dailyTargetUsd.toFixed(2)}
-                </span>
+      {/* 3 Visual Target Wallet Pocket Cards */}
+      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+        {pockets.map((p) => (
+          <article
+            key={p.key}
+            className={`pocket-card rounded-2xl border bg-white p-4 flex flex-col justify-between gap-3 ${
+              p.status === "achieved"
+                ? "border-emerald-200"
+                : p.status === "locked_out"
+                  ? "border-red-200"
+                  : "border-slate-200/90"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    {p.title}
+                  </h3>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${p.meta.badgeClass}`}
+                  >
+                    {p.meta.label}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">{p.subtitle}</p>
+
+                <div className="mt-2.5 tabular-nums">
+                  <p className="font-display text-xl font-bold tracking-tight">
+                    <span
+                      className={
+                        p.pnlUsd > 0
+                          ? "text-emerald-700"
+                          : p.pnlUsd < 0
+                            ? "text-red-700"
+                            : "text-slate-900"
+                      }
+                    >
+                      {fmtUsd(p.pnlUsd)}
+                    </span>{" "}
+                    <span className="text-xs font-medium text-slate-400">
+                      / ${p.targetUsd.toFixed(2)}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Target ≈ {fmtRp(p.targetUsd)}
+                  </p>
+                </div>
               </div>
-              <span className="text-xs font-semibold text-slate-700">
-                {counters.dailyProgressPct}%
-              </span>
+
+              <PocketRing pct={p.pct} status={p.status} />
             </div>
 
-            <div
-              className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
-              role="progressbar"
-              aria-valuenow={Math.max(
-                0,
-                Math.min(100, Math.round(counters.dailyProgressPct))
-              )}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`Progres target harian ${counters.dailyProgressPct}%`}
-            >
+            <div className="space-y-2">
               <div
-                className={`h-full rounded-full transition-all duration-200 motion-reduce:transition-none ${dailyMeta.barClass}`}
-                style={{ width: `${dailyBarPct}%` }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
-              {counters.dailyStatus === "achieved" ? (
-                <span className="font-medium text-emerald-700">
-                  Surplus +{fmtUsd(counters.dailySurplusUsd, false)}
-                </span>
-              ) : (
-                <span>
-                  Kurang {fmtUsd(counters.dailyRemainingUsd, false)} ke target
-                </span>
-              )}
-              <span>
-                Sisa aman rugi: ${counters.dailyBufferRemainingUsd.toFixed(2)}
-              </span>
-            </div>
-          </div>
-
-          {/* Track 2: Weekly Target & Status */}
-          <div className="px-5 py-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-700">
-                Mingguan{" "}
-                <span className="font-normal text-slate-500 tabular-nums">
-                  ({counters.weekTradeCount} trade)
-                </span>
-              </span>
-              <span
-                className={`inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${weeklyMeta.badgeClass}`}
+                className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
+                role="progressbar"
+                aria-valuenow={Math.max(0, Math.min(100, Math.round(p.pct)))}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={`Progres ${p.title} ${p.pct}%`}
               >
-                {weeklyMeta.label}
-              </span>
-            </div>
-
-            <div className="flex items-baseline justify-between gap-2 tabular-nums">
-              <div className="text-sm font-semibold">
-                <span
-                  className={
-                    counters.weekRealPnl > 0
-                      ? "text-emerald-700"
-                      : counters.weekRealPnl < 0
-                        ? "text-red-700"
-                        : "text-slate-900"
-                  }
-                >
-                  {fmtUsd(counters.weekRealPnl)}
-                </span>{" "}
-                <span className="text-xs font-normal text-slate-500">
-                  / ${counters.weeklyTargetUsd.toFixed(2)}
-                </span>
+                <div
+                  className={`h-full rounded-full transition-all duration-300 motion-reduce:transition-none ${p.meta.barClass}`}
+                  style={{ width: `${p.barPct}%` }}
+                />
               </div>
-              <span className="text-xs font-semibold text-slate-700">
-                {counters.weeklyProgressPct}%
-              </span>
-            </div>
 
-            <div
-              className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
-              role="progressbar"
-              aria-valuenow={Math.max(
-                0,
-                Math.min(100, Math.round(counters.weeklyProgressPct))
-              )}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`Progres target mingguan ${counters.weeklyProgressPct}%`}
-            >
-              <div
-                className={`h-full rounded-full transition-all duration-200 motion-reduce:transition-none ${weeklyMeta.barClass}`}
-                style={{ width: `${weekBarPct}%` }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
-              {counters.weeklyStatus === "achieved" ? (
-                <span className="font-medium text-emerald-700">
-                  Surplus +{fmtUsd(counters.weeklySurplusUsd, false)}
-                </span>
-              ) : (
-                <span>
-                  Kurang {fmtUsd(counters.weeklyRemainingUsd, false)}
-                </span>
-              )}
-              {counters.weeklyRemainingUsd > 0 ? (
-                <span>
-                  Pace ~${counters.weeklyPacePerDayUsd.toFixed(2)}/hr (
-                  {counters.weekDaysLeft} hr sisa)
-                </span>
-              ) : (
-                <span>Target ${counters.weeklyTargetUsd.toFixed(2)} lulus</span>
-              )}
-            </div>
-          </div>
-
-          {/* Track 3: Monthly Target & Status */}
-          <div className="px-5 py-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-700">
-                Bulanan{" "}
-                <span className="font-normal text-slate-500 tabular-nums">
-                  ({counters.monthTradeCount} trade)
-                </span>
-              </span>
-              <span
-                className={`inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${monthlyMeta.badgeClass}`}
-              >
-                {monthlyMeta.label}
-              </span>
-            </div>
-
-            <div className="flex items-baseline justify-between gap-2 tabular-nums">
-              <div className="text-sm font-semibold">
-                <span
-                  className={
-                    counters.monthRealPnl > 0
-                      ? "text-emerald-700"
-                      : counters.monthRealPnl < 0
-                        ? "text-red-700"
-                        : "text-slate-900"
-                  }
-                >
-                  {fmtUsd(counters.monthRealPnl)}
-                </span>{" "}
-                <span className="text-xs font-normal text-slate-500">
-                  / ${counters.monthlyTargetUsd.toFixed(2)}
-                </span>
+              <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
+                {p.status === "achieved" ? (
+                  <span className="font-semibold text-emerald-700">
+                    Penuh! Surplus +{fmtUsd(p.surplusUsd, false)}
+                  </span>
+                ) : (
+                  <span className="font-medium text-slate-700">
+                    Kurang {fmtUsd(p.remainingUsd, false)} lagi
+                  </span>
+                )}
+                <span className="text-slate-500">{p.rightHint}</span>
               </div>
-              <span className="text-xs font-semibold text-slate-700">
-                {counters.monthlyProgressPct}%
-              </span>
             </div>
-
-            <div
-              className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
-              role="progressbar"
-              aria-valuenow={Math.max(
-                0,
-                Math.min(100, Math.round(counters.monthlyProgressPct))
-              )}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`Progres target bulanan ${counters.monthlyProgressPct}%`}
-            >
-              <div
-                className={`h-full rounded-full transition-all duration-200 motion-reduce:transition-none ${monthlyMeta.barClass}`}
-                style={{ width: `${monthBarPct}%` }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
-              {counters.monthlyStatus === "achieved" ? (
-                <span className="font-medium text-emerald-700">
-                  Surplus +{fmtUsd(counters.monthlySurplusUsd, false)}
-                </span>
-              ) : (
-                <span>
-                  Kurang {fmtUsd(counters.monthlyRemainingUsd, false)}
-                </span>
-              )}
-              {counters.monthlyRemainingUsd > 0 ? (
-                <span>
-                  Pace ~${counters.monthlyPacePerDayUsd.toFixed(2)}/hr (
-                  {counters.monthDaysLeft} hr sisa)
-                </span>
-              ) : (
-                <span>Target ${counters.monthlyTargetUsd.toFixed(2)} lulus</span>
-              )}
-            </div>
-          </div>
-        </div>
+          </article>
+        ))}
       </div>
     </section>
   );

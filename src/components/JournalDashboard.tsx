@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -13,12 +14,20 @@ import {
   computeDashboardAnalytics,
   computeDisciplineCounters,
 } from "@/lib/pnl";
+import {
+  buildFallbackMarketPayload,
+  evaluateAssetValuation,
+  fetchLiveMarketData,
+  formatIdr,
+} from "@/lib/coingecko";
 import { MARGIN_SOURCE_META } from "@/lib/exchanges";
 import type {
   Cashflow,
   CashflowType,
   CexAccount,
+  CoinGeckoMarketPayload,
   MarginSource,
+  PortfolioAsset,
   Trade,
   TradingPlan,
   Voucher,
@@ -28,6 +37,8 @@ import { AccountModal } from "./AccountModal";
 import { TradeModal } from "./TradeModal";
 import { CsvImportModal } from "./CsvImportModal";
 import { VoucherModal } from "./VoucherModal";
+import { WalletAssetsTab } from "./WalletAssetsTab";
+import { PnlCalendar } from "./PnlCalendar";
 import {
   DailyRrReminderBanner,
   DailyRrReminderModal,
@@ -37,9 +48,11 @@ import {
 import {
   LayoutDashboard,
   BookOpen,
+  CalendarDays,
   Ticket,
   Layers,
   Target,
+  Wallet,
   Download,
   Plus,
   RefreshCw,
@@ -54,6 +67,7 @@ import {
   X,
   ArrowUpDown,
   ChevronDown,
+  ArrowRight,
 } from "lucide-react";
 
 const RR_ACK_STORAGE_KEY = "tradxxj_rr_ack_v1";
@@ -75,9 +89,17 @@ interface JournalDashboardProps {
   initialTrades: Trade[];
   initialCashflows: Cashflow[];
   initialPlan: TradingPlan | null;
+  initialAssets: PortfolioAsset[];
 }
 
-type ActiveTab = "overview" | "target" | "trades" | "vouchers" | "cex";
+type ActiveTab =
+  | "overview"
+  | "wallet"
+  | "calendar"
+  | "target"
+  | "trades"
+  | "vouchers"
+  | "cex";
 type SortField = "date" | "real_pnl" | "raw_pnl";
 type SortDir = "asc" | "desc";
 
@@ -95,6 +117,7 @@ export function JournalDashboard({
   initialTrades,
   initialCashflows,
   initialPlan,
+  initialAssets,
 }: JournalDashboardProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -192,6 +215,94 @@ export function JournalDashboard({
     [initialTrades, analytics.totalRealEquity, initialPlan, selectedAccountId]
   );
 
+  // Portfolio Assets (Fiat & Crypto) + Realtime CoinGecko Market State
+  const [portfolioAssets, setPortfolioAssets] =
+    useState<PortfolioAsset[]>(initialAssets);
+  const [market, setMarket] = useState<CoinGeckoMarketPayload>(() =>
+    buildFallbackMarketPayload()
+  );
+  const [marketLoading, setMarketLoading] = useState(false);
+
+  const trackedCoinIdsKey = useMemo(() => {
+    const ids = new Set<string>([
+      "tether",
+      "usd-coin",
+      "bitcoin",
+      "ethereum",
+      "solana",
+    ]);
+    for (const a of portfolioAssets) {
+      if (a.kind === "crypto" && a.coinId) {
+        ids.add(a.coinId.toLowerCase());
+      }
+    }
+    return Array.from(ids).sort().join(",");
+  }, [portfolioAssets]);
+
+  const refreshMarket = useCallback(
+    async (extraCoinIds?: string[]) => {
+      const merged = Array.from(
+        new Set([
+          ...trackedCoinIdsKey.split(",").filter(Boolean),
+          ...(extraCoinIds ?? []).map((s) => s.toLowerCase()),
+        ])
+      );
+      setMarketLoading(true);
+      try {
+        const nextMarket = await fetchLiveMarketData(merged);
+        setMarket(nextMarket);
+      } finally {
+        setMarketLoading(false);
+      }
+    },
+    [trackedCoinIdsKey]
+  );
+
+  useEffect(() => {
+    let active = true;
+    const ids = trackedCoinIdsKey.split(",").filter(Boolean);
+    const load = async () => {
+      const nextMarket = await fetchLiveMarketData(ids);
+      if (active) {
+        setMarket(nextMarket);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => {
+      void load();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [trackedCoinIdsKey]);
+
+  async function handleAssetsChanged(nextAssets: PortfolioAsset[]) {
+    setPortfolioAssets(nextAssets);
+    const res = await fetch("/api/portfolio", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assets: nextAssets }),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || "Gagal menyimpan portofolio aset");
+    }
+    refreshData();
+  }
+
+  const totalPortfolioUsd = useMemo(
+    () =>
+      portfolioAssets.reduce(
+        (sum, a) => sum + evaluateAssetValuation(a, market).valueUsd,
+        0
+      ),
+    [portfolioAssets, market]
+  );
+
+  const combinedNetWorthUsd =
+    totalPortfolioUsd + Math.max(0, analytics.totalRealEquity);
+
   // Automatic Daily RR Reminder popup + Browser/PWA Notification state
   const [manualRrModalOpen, setManualRrModalOpen] = useState(false);
   const lastOsNotifKeyRef = useRef<string>("");
@@ -283,24 +394,6 @@ export function JournalDashboard({
       // Ignore
     }
   }
-
-  // Total voucher capacity vs remaining for progress bar
-  const voucherProgress = useMemo(() => {
-    let totalCap = 0;
-    let totalRem = 0;
-    for (const v of initialVouchers) {
-      if (v.status !== "active") continue;
-      if (selectedAccountId !== "all" && v.account_id !== selectedAccountId) {
-        continue;
-      }
-      const amt = Number(v.amount) || 0;
-      const used = Number(v.used_amount) || 0;
-      totalCap += amt;
-      totalRem += Math.max(0, amt - used);
-    }
-    const pct = totalCap > 0 ? Math.round((totalRem / totalCap) * 100) : 0;
-    return { totalCap, totalRem, pct };
-  }, [initialVouchers, selectedAccountId]);
 
   const sortedFilteredTrades = useMemo(() => {
     const filtered = initialTrades.filter((t) => {
@@ -652,9 +745,11 @@ export function JournalDashboard({
     selectedAccountId !== "all" ? accountMap.get(selectedAccountId) : null;
 
   const TAB_LABELS: Record<ActiveTab, string> = {
-    overview: "Ringkasan Ekuitas",
-    target: "Target & Batas Rugi ($)",
-    trades: "Buku Besar Transaksi",
+    overview: "Dompet Target Utama",
+    wallet: "Masuk/Keluar & Aset Live",
+    calendar: "Kalender PnL Harian",
+    target: "Pengaturan Target & Risiko ($)",
+    trades: "Jurnal Transaksi",
     vouchers: "Inventori Voucher & Kas",
     cex: "Sumber CEX & API",
   };
@@ -666,17 +761,24 @@ export function JournalDashboard({
       count?: number;
       icon: typeof LayoutDashboard;
     }[] = [
-      { id: "overview", label: "Overview", icon: LayoutDashboard },
-      { id: "target", label: "Target & Risiko ($)", icon: Target },
+      { id: "overview", label: "Dompet Target", icon: LayoutDashboard },
+      {
+        id: "wallet",
+        label: "Kas & Aset Live",
+        count: portfolioAssets.length,
+        icon: Wallet,
+      },
       {
         id: "trades",
         label: "Jurnal Trade",
         count: initialTrades.length,
         icon: BookOpen,
       },
+      { id: "calendar", label: "Kalender PnL", icon: CalendarDays },
+      { id: "target", label: "Atur Target ($)", icon: Target },
       {
         id: "vouchers",
-        label: "Voucher & Kas",
+        label: "Voucher & Bonus",
         count: initialVouchers.filter((v) => v.status === "active").length,
         icon: Ticket,
       },
@@ -688,23 +790,28 @@ export function JournalDashboard({
       },
     ];
 
+    const dailyClamped = Math.max(
+      0,
+      Math.min(100, Math.round(disciplineCounters.dailyProgressPct))
+    );
+
     return (
       <>
         {/* Brand header inside sidebar */}
-        <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4">
+        <div className="flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4">
           <div className="flex items-center gap-2.5">
             <span
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[#0F766E] font-display text-xs font-bold text-white"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#0F766E] font-display text-xs font-bold text-white shadow-2xs"
               aria-hidden="true"
             >
               TX
             </span>
             <div>
-              <span className="font-display text-sm font-semibold tracking-tight text-slate-900">
+              <span className="font-display text-sm font-bold tracking-tight text-slate-900">
                 TradxxJ
               </span>
-              <span className="ml-1.5 rounded-sm bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
-                Ledger
+              <span className="ml-1.5 rounded-full bg-[#F0FDFA] px-2 py-0.5 text-[10px] font-semibold text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
+                Dompet
               </span>
             </div>
           </div>
@@ -721,9 +828,39 @@ export function JournalDashboard({
           ) : null}
         </div>
 
-        {/* Navigation + Collapsible CEX Filter Group */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-6">
-          <ul role="list" className="space-y-0.5">
+        {/* Navigation + Mini Wallet Summary + Collapsible CEX Filter Group */}
+        <div className="flex-1 overflow-y-auto p-3 space-y-5">
+          {/* Mini Target Wallet Card inside Sidebar */}
+          <div className="wallet-hero-surface rounded-xl p-3.5 text-white space-y-2.5">
+            <div className="flex items-center justify-between text-[11px] text-teal-100/85">
+              <span>Total Saldo &amp; Aset</span>
+              <span className="rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-teal-100">
+                Live
+              </span>
+            </div>
+            <div className="tabular-nums">
+              <p className="font-display text-lg font-bold leading-tight text-white">
+                {fmtUsd(combinedNetWorthUsd, false)}
+              </p>
+              <p className="text-[11px] text-teal-100/80 truncate">
+                ≈ {formatIdr(combinedNetWorthUsd * market.usdToIdr)}
+              </p>
+            </div>
+            <div className="space-y-1 pt-0.5">
+              <div className="flex items-center justify-between text-[10px] tabular-nums text-teal-100/85">
+                <span>Kantong Harian</span>
+                <span>{disciplineCounters.dailyProgressPct}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                <div
+                  className="h-full rounded-full bg-emerald-300 transition-all duration-300 motion-reduce:transition-none"
+                  style={{ width: `${dailyClamped}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <ul role="list" className="space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -736,21 +873,27 @@ export function JournalDashboard({
                       setActiveTab(item.id);
                       if (closeDrawerOnSelect) setMobileNavOpen(false);
                     }}
-                    className={`cursor-pointer flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                    className={`cursor-pointer flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
                       active
-                        ? "bg-slate-200/75 font-medium text-slate-900"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        ? "bg-[#0F766E] font-semibold text-white shadow-2xs"
+                        : "text-slate-600 hover:bg-white hover:text-slate-900"
                     }`}
                   >
                     <Icon
                       aria-hidden="true"
                       className={`h-4 w-4 shrink-0 ${
-                        active ? "text-[#0F766E]" : "text-slate-500"
+                        active ? "text-teal-100" : "text-slate-500"
                       }`}
                     />
                     <span className="truncate">{item.label}</span>
                     {item.count !== undefined ? (
-                      <span className="ml-auto text-xs tabular-nums text-slate-600">
+                      <span
+                        className={`ml-auto rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                          active
+                            ? "bg-white/20 text-white"
+                            : "bg-slate-200/70 text-slate-600"
+                        }`}
+                      >
                         {item.count}
                       </span>
                     ) : null}
@@ -1232,13 +1375,13 @@ export function JournalDashboard({
       </header>
 
       {/* Main Independent Scroll Surface */}
-      <main className="overflow-y-auto p-4 md:p-6 lg:p-8">
+      <main className="overflow-y-auto p-4 pb-24 md:p-6 md:pb-8 lg:p-8">
         <div className="mx-auto max-w-[1400px] space-y-6">
           {/* Status / Error Banner */}
           {bannerMsg ? (
             <div
               role="status"
-              className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs font-medium ${
+              className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
                 bannerMsg.type === "ok"
                   ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                   : "border-red-200 bg-red-50 text-red-700"
@@ -1256,7 +1399,7 @@ export function JournalDashboard({
             </div>
           ) : null}
 
-          {/* Automatic Daily RR Reminder Banner (Both +Target RR & -Stop Loss RR & >1R) */}
+          {/* Automatic Daily Dollar Target / Loss Reminder Banner */}
           <DailyRrReminderBanner
             counters={disciplineCounters}
             notifPermission={notifPermission}
@@ -1272,7 +1415,7 @@ export function JournalDashboard({
           {analytics.expiringSoonVouchers.length > 0 ? (
             <div
               role="alert"
-              className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-[#B45309]"
+              className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-[#B45309]"
             >
               <AlertTriangle
                 aria-hidden="true"
@@ -1300,28 +1443,27 @@ export function JournalDashboard({
             </div>
           ) : null}
 
-          {/* Clean First-Run Empty Ledger State when 0 CEX accounts exist */}
-          {initialAccounts.length === 0 ? (
-            <section className="rounded-lg border border-slate-200 bg-white p-6 sm:p-8">
+          {/* Clean First-Run Empty Ledger State when 0 CEX accounts exist (hidden on Kas & Aset tab) */}
+          {initialAccounts.length === 0 && activeTab !== "wallet" ? (
+            <section className="wallet-card rounded-2xl border border-slate-200 bg-white p-6 sm:p-7">
               <div className="max-w-2xl">
                 <p className="text-xs font-semibold uppercase tracking-wider text-[#0F766E]">
-                  Inisialisasi Buku Besar
+                  Mulai Cepat Dompet &amp; CEX
                 </p>
                 <h1 className="mt-1 font-display text-lg font-semibold text-slate-900">
-                  Mulai dari 5 sumber CEX utama atau langsung tempel Multi-Paste
+                  Aktifkan 5 sumber CEX sekaligus, tempel Multi-Paste, atau
+                  catat Aset Fiat &amp; Crypto
                 </h1>
                 <p className="mt-1.5 text-sm text-slate-600">
-                  Kamu bisa membuat 5 akun CEX sekaligus (Bybit, Binance,
-                  Gate.io, WEEX Bonus, Bitget), atau langsung menekan{" "}
-                  <strong>Multi-Paste / AI</strong> untuk membuat akun CEX
-                  secara otomatis dari baris transaksi.
+                  Kamu bisa langsung mencatat uang masuk/keluar &amp; aset live
+                  CoinGecko, atau inisialisasi 5 akun CEX dalam satu klik.
                 </p>
                 <div className="mt-5 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     disabled={seedingPresets}
                     onClick={handleQuickStarter5Cex}
-                    className="cursor-pointer inline-flex items-center gap-2 rounded-md bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+                    className="cursor-pointer inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#115E59] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
                   >
                     {seedingPresets ? (
                       <Loader2
@@ -1336,179 +1478,185 @@ export function JournalDashboard({
 
                   <button
                     type="button"
-                    onClick={() => setCsvModalOpen(true)}
-                    className="cursor-pointer rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+                    onClick={() => setActiveTab("wallet")}
+                    className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[#0F766E]/30 bg-[#F0FDFA] px-3.5 py-2 text-xs font-semibold text-[#0F766E] hover:bg-[#CCFBF1]/60 transition-colors duration-150 motion-reduce:transition-none"
                   >
-                    Langsung Multi-Paste / SS AI
+                    <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>Buka Kas &amp; Aset Live</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingAccount(null);
-                      setAccountModalOpen(true);
-                    }}
-                    className="cursor-pointer rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+                    onClick={() => setCsvModalOpen(true)}
+                    className="cursor-pointer rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none"
                   >
-                    Tambah CEX Manual
+                    Multi-Paste / SS AI
                   </button>
                 </div>
               </div>
             </section>
           ) : null}
 
-          {/* VIEW 1: OVERVIEW (Canonical Sequence: Asymmetric KPIs → 2fr/1fr Chart+Ranking → Table) */}
+          {/* VIEW 1: DOMPET TARGET OVERVIEW */}
           {activeTab === "overview" ? (
             <div className="space-y-6">
-              {/* Row 1: Asymmetric KPI Row — Lead Hero Metric spans 2 cols + embedded sparkline (dashboards.md §6) */}
+              {/* Hero Dompet Target Fintech Wallet Card */}
               <section
-                aria-label="Metrik utama buku besar"
-                className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+                aria-label="Dompet target utama"
+                className="wallet-hero-surface rounded-2xl p-5 sm:p-6 text-white"
               >
-                {/* Dominant Lead Card (sm:col-span-2) */}
-                <article className="sm:col-span-2 rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between">
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <p className="text-sm font-medium text-slate-600">
-                        Real Cashflow Net PnL (Uang Asli)
-                      </p>
-                      <p
-                        className={`mt-1 font-display text-3xl font-semibold tabular-nums ${
-                          analytics.totalRealNetPnl > 0
-                            ? "text-emerald-700"
-                            : analytics.totalRealNetPnl < 0
-                              ? "text-red-700"
-                              : "text-slate-900"
-                        }`}
-                      >
-                        {fmtUsd(analytics.totalRealNetPnl)}
-                      </p>
-                    </div>
-
-                    {sparklinePath ? (
-                      <svg
-                        viewBox="0 0 140 36"
-                        className="h-10 w-32 shrink-0 overflow-visible"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d={sparklinePath}
-                          fill="none"
-                          stroke={
-                            analytics.totalRealNetPnl >= 0
-                              ? "#0F766E"
-                              : "#B91C1C"
-                          }
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    ) : null}
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 text-xs">
-                    <span className="inline-flex items-center rounded-sm bg-emerald-50 px-2 py-0.5 font-medium tabular-nums text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-                      Cuan Cair Voucher:{" "}
-                      {fmtUsd(analytics.realProfitFromVouchers)}
-                    </span>
-                    <span className="text-slate-600 tabular-nums">
-                      Total Ekuitas Asli:{" "}
-                      <strong className="font-semibold text-slate-900">
-                        {fmtUsd(analytics.totalRealEquity, false)}
-                      </strong>
-                    </span>
-                    <span className="ml-auto text-slate-600 tabular-nums">
-                      Real Max DD: {fmtUsd(-analytics.realMaxDrawdown)}
-                    </span>
-                  </div>
-                </article>
-
-                {/* Card 2: Pure Trading Skill PnL */}
-                <article className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-slate-600">
-                      Pure Skill PnL (Raw)
-                    </p>
-                    <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-slate-900">
-                      {fmtUsd(analytics.totalRawNetPnl)}
-                    </p>
-                  </div>
-
-                  <div className="mt-3 space-y-1 border-t border-slate-100 pt-3 text-xs text-slate-600">
-                    <div className="flex items-center justify-between">
-                      <span>Winrate Murni</span>
-                      <span className="font-semibold tabular-nums text-slate-900">
-                        {analytics.skillWinRate}% ({analytics.closedTrades}{" "}
-                        trade)
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-2.5 py-0.5 text-[11px] font-medium text-[#CCFBF1]">
+                        <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
+                        <span>Dompet Target &amp; Kekayaan</span>
+                      </span>
+                      <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-emerald-200">
+                        CoinGecko $1 = {formatIdr(market.usdToIdr)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span>Profit Factor</span>
-                      <span className="font-semibold tabular-nums text-slate-900">
-                        {analytics.skillProfitFactor} • Raw DD{" "}
-                        {fmtUsd(-analytics.skillMaxDrawdown)}
+
+                    <p className="pt-2 text-xs font-medium text-teal-100/85">
+                      Total Saldo Dompet &amp; Aset Gabungan
+                    </p>
+                    <div className="flex flex-wrap items-baseline gap-3">
+                      <p className="font-display text-3xl sm:text-4xl font-bold tracking-tight tabular-nums text-white">
+                        {fmtUsd(combinedNetWorthUsd, false)}
+                      </p>
+                      <span className="text-sm font-medium tabular-nums text-teal-100/85">
+                        ≈ {formatIdr(combinedNetWorthUsd * market.usdToIdr)}
                       </span>
                     </div>
                   </div>
-                </article>
 
-                {/* Card 3: Voucher Shield & Remaining Quota Progress */}
-                <article className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-slate-600">
-                      Loss Ditanggung Voucher
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("wallet")}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-[#08332E] hover:bg-teal-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>Masuk/Keluar &amp; Aset Live</span>
+                      <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("target")}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-3.5 py-2 text-xs font-semibold text-white ring-1 ring-white/20 hover:bg-white/20 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <Target aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>Atur Target ($)</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 4 Sub-Pocket Metrics inside Hero Wallet */}
+                <div className="mt-5 grid grid-cols-2 gap-3 border-t border-white/15 pt-4 lg:grid-cols-4">
+                  <div className="rounded-xl bg-white/8 px-3.5 py-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-teal-100/80">
+                        Profit Trading (Uang Asli)
+                      </p>
+                      {sparklinePath ? (
+                        <svg
+                          viewBox="0 0 140 36"
+                          className="h-5 w-14 shrink-0 overflow-visible"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d={sparklinePath}
+                            fill="none"
+                            stroke={
+                              analytics.totalRealNetPnl >= 0
+                                ? "#6EE7B7"
+                                : "#FCA5A5"
+                            }
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ) : null}
+                    </div>
+                    <p
+                      className={`mt-1 font-display text-xl font-bold tabular-nums ${
+                        analytics.totalRealNetPnl >= 0
+                          ? "text-emerald-200"
+                          : "text-rose-200"
+                      }`}
+                    >
+                      {fmtUsd(analytics.totalRealNetPnl)}
                     </p>
-                    <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#B45309]">
+                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
+                      Modal CEX {fmtUsd(analytics.totalRealEquity, false)}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("wallet")}
+                    className="cursor-pointer rounded-xl bg-white/8 px-3.5 py-3 text-left hover:bg-white/14 transition-colors duration-150 motion-reduce:transition-none"
+                  >
+                    <p className="text-[11px] text-teal-100/80">
+                      Aset Fiat &amp; Crypto Live →
+                    </p>
+                    <p className="mt-1 font-display text-xl font-bold tabular-nums text-white">
+                      {fmtUsd(totalPortfolioUsd, false)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75 truncate">
+                      {portfolioAssets.length} aset •{" "}
+                      {formatIdr(totalPortfolioUsd * market.usdToIdr)}
+                    </p>
+                  </button>
+
+                  <div className="rounded-xl bg-white/8 px-3.5 py-3">
+                    <p className="text-[11px] text-teal-100/80">
+                      Performa Strategi (Skill)
+                    </p>
+                    <p className="mt-1 font-display text-xl font-bold tabular-nums text-white">
+                      {analytics.skillWinRate}% Win
+                    </p>
+                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
+                      Raw {fmtUsd(analytics.totalRawNetPnl)} ({analytics.closedTrades}{" "}
+                      trade)
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-white/8 px-3.5 py-3">
+                    <p className="text-[11px] text-teal-100/80">
+                      Proteksi &amp; Cuan Voucher
+                    </p>
+                    <p className="mt-1 font-display text-xl font-bold tabular-nums text-amber-200">
                       +{fmtUsd(analytics.totalLossSavedByVouchers, false)}
                     </p>
+                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
+                      Cair {fmtUsd(analytics.realProfitFromVouchers)} • Sisa{" "}
+                      {fmtUsd(analytics.activeVoucherRemaining, false)}
+                    </p>
                   </div>
-
-                  <div className="mt-3 border-t border-slate-100 pt-3">
-                    <div className="flex items-center justify-between text-xs text-slate-600">
-                      <span>Sisa Kuota Aktif</span>
-                      <span className="font-semibold tabular-nums text-slate-900">
-                        {fmtUsd(analytics.activeVoucherRemaining, false)}
-                      </span>
-                    </div>
-                    <div
-                      className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100"
-                      role="progressbar"
-                      aria-valuenow={voucherProgress.pct}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-label={`Sisa kuota voucher aktif ${voucherProgress.pct}%`}
-                    >
-                      <div
-                        className="h-full rounded-full bg-[#0F766E] transition-transform duration-200 ease-out motion-reduce:transition-none"
-                        style={{
-                          width: "100%",
-                          transform: `scaleX(${voucherProgress.pct / 100})`,
-                          transformOrigin: "left",
-                        }}
-                      />
-                    </div>
-                  </div>
-                </article>
+                </div>
               </section>
 
-              {/* Row 1.5: Weekly/Monthly Target & Daily -2R Guardrail Counter Strip */}
+              {/* Row 1.5: 3 Visual Kantong Dompet Target Cards (Harian • Mingguan • Bulanan) */}
               <TargetGuardrailStrip
                 counters={disciplineCounters}
+                usdToIdr={market.usdToIdr}
                 onOpenRiskTab={() => setActiveTab("target")}
               />
 
-              {/* Row 2: Hero Chart (2fr) + CEX Contribution Ranking Panel (1fr) (dashboards.md §5 & §7) */}
+              {/* Row 2: Hero Chart (2fr) + CEX Contribution Ranking Panel (1fr) */}
               <section
                 aria-label="Analisis tren dan kontribusi exchange"
                 className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]"
               >
                 {/* Hero Trend Chart */}
-                <article className="rounded-lg border border-slate-200 bg-white">
+                <article className="wallet-card rounded-2xl border border-slate-200 bg-white">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
                     <div>
                       <h2 className="font-display text-sm font-semibold text-slate-900">
-                        Kurva Ekuitas: Real Cashflow vs Pure Skill
+                        Kurva Pertumbuhan Dompet vs Strategi
                       </h2>
                       <p className="mt-0.5 text-xs text-slate-600">
                         Selisih vertikal menunjukkan efektivitas proteksi bonus
@@ -1519,7 +1667,7 @@ export function JournalDashboard({
                       type="button"
                       disabled={initialAccounts.length === 0}
                       onClick={() => setVoucherModalOpen(true)}
-                      className="cursor-pointer rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                      className="cursor-pointer rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                     >
                       + Catat Voucher
                     </button>
@@ -1532,8 +1680,8 @@ export function JournalDashboard({
                   </div>
                 </article>
 
-                {/* Side Panel: CEX Ranking BarList (dashboards.md §7c — breaks card monotony!) */}
-                <article className="rounded-lg border border-slate-200 bg-white flex flex-col">
+                {/* Side Panel: CEX Ranking BarList */}
+                <article className="wallet-card rounded-2xl border border-slate-200 bg-white flex flex-col">
                   <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
                     <div>
                       <h2 className="font-display text-sm font-semibold text-slate-900">
@@ -1642,7 +1790,7 @@ export function JournalDashboard({
               {/* Row 3: Full-width Recent Ledger Table Drill-down */}
               <section
                 aria-label="Transaksi terbaru"
-                className="rounded-lg border border-slate-200 bg-white overflow-hidden"
+                className="wallet-card rounded-2xl border border-slate-200 bg-white overflow-hidden"
               >
                 <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
                   <div>
@@ -1654,13 +1802,23 @@ export function JournalDashboard({
                       ulang dampak uang asli secara instan
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("trades")}
-                    className="cursor-pointer text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
-                  >
-                    Buka Semua ({sortedFilteredTrades.length}) →
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("calendar")}
+                      className="cursor-pointer inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#0F766E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
+                    >
+                      <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>Kalender PnL</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("trades")}
+                      className="cursor-pointer text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
+                    >
+                      Buka Semua ({sortedFilteredTrades.length}) →
+                    </button>
+                  </div>
                 </div>
 
                 {renderTradesTable(sortedFilteredTrades, 8)}
@@ -1668,7 +1826,40 @@ export function JournalDashboard({
             </div>
           ) : null}
 
-          {/* VIEW 1B: TARGET & 1R SIZING CALCULATOR WORKSPACE */}
+          {/* VIEW 1A (NEW): EASY CASH-IN/OUT & LIVE FIAT/CRYPTO ASSETS (COINGECKO) */}
+          {activeTab === "wallet" ? (
+            <WalletAssetsTab
+              accounts={initialAccounts}
+              cashflows={initialCashflows}
+              assets={portfolioAssets}
+              cexRealEquityUsd={analytics.totalRealEquity}
+              market={market}
+              marketLoading={marketLoading}
+              onRefreshMarket={refreshMarket}
+              onAssetsChanged={handleAssetsChanged}
+              onCashflowChanged={refreshData}
+              onBannerMsg={(type, text) => setBannerMsg({ type, text })}
+            />
+          ) : null}
+
+          {/* VIEW 1C: KALENDER PNL HARIAN */}
+          {activeTab === "calendar" ? (
+            <PnlCalendar
+              trades={initialTrades}
+              accounts={initialAccounts}
+              selectedAccountId={selectedAccountId}
+              dailyTargetUsd={disciplineCounters.dailyTargetUsd}
+              dailyMaxLossUsd={disciplineCounters.dailyMaxLossUsd}
+              usdToIdr={market.usdToIdr}
+              onOpenTradeModal={
+                initialAccounts.length > 0
+                  ? () => setTradeModalOpen(true)
+                  : undefined
+              }
+            />
+          ) : null}
+
+          {/* VIEW 1B: TARGET & POSITION SIZING WORKSPACE */}
           {activeTab === "target" ? (
             <RiskTargetFullView
               key={JSON.stringify(initialPlan)}
@@ -1687,6 +1878,7 @@ export function JournalDashboard({
               {/* Target Progress & Status UI directly inside Jurnal Trade */}
               <TargetGuardrailStrip
                 counters={disciplineCounters}
+                usdToIdr={market.usdToIdr}
                 onOpenRiskTab={() => setActiveTab("target")}
               />
 
@@ -1789,6 +1981,14 @@ export function JournalDashboard({
                       placeholder="Cari kontrak (BTC, SOL...)"
                       className="flex-1 sm:w-48 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("calendar")}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-[#0F766E]/25 bg-[#F0FDFA] px-3 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-[#CCFBF1]/60 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                    >
+                      <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>Kalender PnL</span>
+                    </button>
                     <button
                       type="button"
                       disabled={journalTrades.length === 0}
@@ -2269,14 +2469,56 @@ export function JournalDashboard({
           ) : null}
 
           <footer className="border-t border-slate-200 pt-4 pb-6 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <span>TradxxJ Multi-CEX Ledger</span>
+            <span>TradxxJ • Dompet Target &amp; Live Portfolio</span>
             <span className="tabular-nums">
-              {initialAccounts.length} sumber CEX • {initialTrades.length}{" "}
-              catatan transaksi
+              {portfolioAssets.length} aset live • {initialAccounts.length}{" "}
+              sumber CEX • {initialTrades.length} transaksi
             </span>
           </footer>
         </div>
       </main>
+
+      {/* Mobile Sticky Bottom Fintech Wallet Navigation Bar */}
+      <nav
+        aria-label="Navigasi bawah mobile"
+        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-slate-200 bg-white px-1 py-1.5 md:hidden"
+      >
+        {(
+          [
+            { id: "overview", label: "Dompet", icon: LayoutDashboard },
+            { id: "wallet", label: "Kas & Aset", icon: Wallet },
+            { id: "calendar", label: "Kalender", icon: CalendarDays },
+            { id: "trades", label: "Jurnal", icon: BookOpen },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-semibold transition-colors duration-150 motion-reduce:transition-none ${
+                active
+                  ? "text-[#0F766E]"
+                  : "text-slate-500 hover:text-slate-900"
+              }`}
+            >
+              <Icon aria-hidden="true" className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(true)}
+          className="cursor-pointer flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-semibold text-slate-500 hover:text-slate-900"
+        >
+          <Menu aria-hidden="true" className="h-4 w-4" />
+          <span>Menu</span>
+        </button>
+      </nav>
 
       {/* Native <dialog> Modals */}
       {accountModalOpen ? (

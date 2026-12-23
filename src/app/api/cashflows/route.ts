@@ -11,14 +11,55 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const accountId = String(body.accountId || "");
+    let accountId = String(body.accountId || "").trim();
     const amount = Number(body.amount) || 0;
 
-    if (!accountId || amount <= 0) {
+    if (amount <= 0) {
       return NextResponse.json(
-        { error: "Pilih akun CEX dan isi nominal lebih dari 0." },
+        { error: "Isi nominal lebih dari 0." },
         { status: 400 }
       );
+    }
+
+    if (!accountId || accountId === "auto") {
+      const { data: existingAcc } = await supabase
+        .from("cex_accounts")
+        .select("id")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (existingAcc?.id) {
+        accountId = existingAcc.id;
+      } else {
+        const { data: createdAcc, error: accErr } = await supabase
+          .from("cex_accounts")
+          .insert({
+            user_id: userId,
+            exchange_id: "wallet",
+            exchange_name: "Dompet Utama",
+            account_label: "Dompet Utama",
+            color: "#0F766E",
+            real_balance_initial: 0,
+            voucher_balance_initial: 0,
+            default_margin_source: "real",
+            default_market_type: "spot",
+          })
+          .select("id")
+          .single();
+
+        if (accErr || !createdAcc?.id) {
+          return NextResponse.json(
+            {
+              error:
+                accErr?.message || "Gagal menyiapkan Dompet Utama otomatis.",
+            },
+            { status: 400 }
+          );
+        }
+        accountId = createdAcc.id;
+      }
     }
 
     const { data, error } = await supabase

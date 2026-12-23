@@ -257,3 +257,52 @@ export interface DashboardAnalytics {
   byAccount: ExchangeSummary[];
   equityCurve: EquityPoint[];
 }
+
+export type AssetKind = "crypto" | "fiat";
+
+export type FiatCurrencyCode =
+  | "IDR"
+  | "USD"
+  | "SGD"
+  | "MYR"
+  | "EUR"
+  | "JPY"
+  | "GBP"
+  | "AUD";
+
+export interface PortfolioAsset {
+  id: string;
+  kind: AssetKind;
+  coinId: string;
+  symbol: string;
+  name: string;
+  quantity: number;
+  location: string;
+  avgBuyUsd: number | null;
+  color: string;
+  updatedAt: string;
+}
+
+export interface CoinGeckoQuote {
+  usd: number;
+  idr: number;
+  usd24hChange: number;
+  lastUpdatedAt: number | null;
+}
+
+export interface CoinGeckoMarketPayload {
+  usdToIdr: number;
+  fiatUsdRates: Record<FiatCurrencyCode, number>;
+  quotes: Record<string, CoinGeckoQuote>;
+  fetchedAt: string;
+  source: "coingecko" | "fallback";
+}
+
+export interface CoinGeckoSearchCoin {
+  id: string;
+  symbol: string;
+  name: string;
+  marketCapRank: number | null;
+  thumb: string | null;
+}
+

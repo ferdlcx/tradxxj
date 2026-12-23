@@ -1,10 +1,10 @@
 @import "tailwindcss";
 
 :root {
-  /* Tier 2 Semantic Surfaces — elevation via lightness, never shadow spam */
-  --surface-page: #f8fafc;
+  /* Tier 2 Semantic Fintech Wallet Surfaces */
+  --surface-page: #f3f6f5;
   --surface-card: #ffffff;
-  --surface-inset: #f1f5f9;
+  --surface-inset: #eef2f1;
   --surface-overlay: #ffffff;
 
   --border-default: #e2e8f0;
@@ -15,7 +15,7 @@
   --text-muted: #475569;
   --text-on-accent: #ffffff;
 
-  /* Certified AntiSlopUI Money / Ledger Domain Hue: #0F766E (5.5:1 with white) */
+  /* Money / Target Wallet Domain Hue: #0F766E */
   --accent-default: #0f766e;
   --accent-hover: #115e59;
   --accent-subtle: #f0fdfa;
@@ -48,12 +48,51 @@ body {
   font-family: var(--font-display), var(--font-body), sans-serif;
 }
 
-/* Native dialog reset + backdrop */
-dialog::backdrop {
-  background-color: rgba(15, 23, 42, 0.42);
+/* Signature Dompet Target Hero Surface — Deep Forest Teal Wallet Card */
+.wallet-hero-surface {
+  background-color: #093832;
+  background-image:
+    radial-gradient(
+      circle at 92% 10%,
+      rgba(45, 212, 191, 0.22) 0%,
+      rgba(45, 212, 191, 0) 48%
+    ),
+    linear-gradient(135deg, #072d28 0%, #0b433c 55%, #0f5c52 100%);
+  box-shadow:
+    0 10px 26px -12px rgba(7, 45, 40, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
-/* Mandatory prefers-reduced-motion gate (MO10) */
+/* Tactile Target Pocket & Fintech Card Surface */
+.wallet-card {
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 4px 12px -6px rgba(15, 23, 42, 0.05);
+}
+
+.pocket-card {
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 6px 16px -8px rgba(15, 118, 110, 0.08);
+  transition:
+    transform 160ms ease,
+    box-shadow 160ms ease,
+    border-color 160ms ease;
+}
+
+.pocket-card:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 4px 14px -4px rgba(15, 23, 42, 0.07),
+    0 8px 20px -10px rgba(15, 118, 110, 0.14);
+}
+
+/* Native dialog reset + backdrop */
+dialog::backdrop {
+  background-color: rgba(15, 23, 42, 0.46);
+}
+
+/* Mandatory prefers-reduced-motion gate */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
