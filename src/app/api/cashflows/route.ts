@@ -26,6 +26,7 @@ export async function POST(request: Request) {
         .from("cex_accounts")
         .select("id")
         .eq("user_id", userId)
+        .neq("exchange_id", "__vault_state__")
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle();

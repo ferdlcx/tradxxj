@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { JournalDashboard } from "@/components/JournalDashboard";
 import { unpackAssetsFromMetadata } from "@/lib/coingecko";
+import { parseVaultState, VAULT_EXCHANGE_SENTINEL } from "@/lib/vault";
 import type {
   Cashflow,
   CexAccount,
@@ -51,19 +52,29 @@ export default async function HomePage() {
       supabase.auth.getUser(),
     ]);
 
+  const allAccountRows = (accountsRes.data ?? []) as CexAccount[];
+  const vaultRow = allAccountRows.find(
+    (a) => a.exchange_id === VAULT_EXCHANGE_SENTINEL
+  );
+  const visibleAccounts = allAccountRows.filter(
+    (a) => a.exchange_id !== VAULT_EXCHANGE_SENTINEL
+  );
+
   const initialAssets = unpackAssetsFromMetadata(
     userRes.data.user?.user_metadata?.tradxxj_assets_v1
   );
+  const initialVault = parseVaultState(vaultRow?.notes);
 
   return (
     <JournalDashboard
       userEmail={String(claims.email || "Owner")}
-      initialAccounts={(accountsRes.data ?? []) as CexAccount[]}
+      initialAccounts={visibleAccounts}
       initialVouchers={(vouchersRes.data ?? []) as Voucher[]}
       initialTrades={(tradesRes.data ?? []) as Trade[]}
       initialCashflows={(cashflowsRes.data ?? []) as Cashflow[]}
       initialPlan={(planRes.data as TradingPlan | null) ?? null}
       initialAssets={initialAssets}
+      initialVault={initialVault}
     />
   );
 }

@@ -306,3 +306,63 @@ export interface CoinGeckoSearchCoin {
   thumb: string | null;
 }
 
+export type PocketIconKey =
+  | "cpu"
+  | "music"
+  | "wallet"
+  | "laptop"
+  | "sparkles"
+  | "shield";
+
+export interface GoalPocketEntry {
+  id: string;
+  amountUsd: number; // positive = deposit into pocket, negative = withdraw
+  note: string;
+  createdAt: string;
+}
+
+export interface GoalPocket {
+  id: string;
+  name: string;
+  targetUsd: number;
+  savedUsd: number;
+  targetDays: number | null;
+  icon: PocketIconKey;
+  color: string;
+  notes: string | null;
+  entries: GoalPocketEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type HabitIconKey = "guitar" | "drum" | "music" | "dumbbell" | "book" | "sparkles";
+
+export interface HabitDefinition {
+  id: string;
+  name: string;
+  icon: HabitIconKey;
+  targetMinutes: number;
+  reminderEnabled: boolean;
+  reminderTime: string; // "HH:mm" local 24h format, e.g. "19:00"
+  color: string;
+  createdAt: string;
+}
+
+export interface HabitSession {
+  id: string;
+  habitId: string;
+  dateKey: string; // local YYYY-MM-DD
+  durationSeconds: number;
+  startedAt: string;
+  endedAt: string;
+  note: string | null;
+}
+
+export interface PersonalVaultState {
+  pockets: GoalPocket[];
+  activePocketId: string | null;
+  habits: HabitDefinition[];
+  habitSessions: HabitSession[];
+}
+
+

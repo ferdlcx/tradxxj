@@ -39,6 +39,14 @@ import { CsvImportModal } from "./CsvImportModal";
 import { VoucherModal } from "./VoucherModal";
 import { WalletAssetsTab } from "./WalletAssetsTab";
 import { PnlCalendar } from "./PnlCalendar";
+import { GoalPocketsWorkspace, HabitIconBadge } from "./GoalPocketsWorkspace";
+import {
+  formatClockMmSs,
+  getLiveElapsedSeconds,
+  HabitRoutineWorkspace,
+  type HabitTimerState,
+} from "./HabitRoutineWorkspace";
+import { getWallClockMs, makeVaultId, toLocalDateKey } from "@/lib/vault";
 import {
   DailyRrReminderBanner,
   DailyRrReminderModal,
@@ -68,9 +76,101 @@ import {
   ArrowUpDown,
   ChevronDown,
   ArrowRight,
+  Music,
+  Pause,
+  Play,
+  TrendingUp,
 } from "lucide-react";
 
 const RR_ACK_STORAGE_KEY = "tradxxj_rr_ack_v1";
+const HABIT_TIMER_STORAGE_KEY = "tradxxj_habit_timer_v1";
+const HABIT_REM_ACK_STORAGE_KEY = "tradxxj_habit_rem_ack_v1";
+
+const DEFAULT_SERVER_TIMER_STATE: HabitTimerState = {
+  habitId: "habit-guitar-30",
+  isRunning: false,
+  startedAtMs: null,
+  accumulatedSec: 0,
+  sessionStartedIso: null,
+  targetChimeFired: false,
+};
+
+let cachedClientTimerRaw: string | null = "__uninit__";
+let cachedClientTimerSnapshot: HabitTimerState = DEFAULT_SERVER_TIMER_STATE;
+
+function readHabitTimerSnapshot(): HabitTimerState {
+  if (typeof window === "undefined") return DEFAULT_SERVER_TIMER_STATE;
+  try {
+    const raw = window.localStorage.getItem(HABIT_TIMER_STORAGE_KEY);
+    if (raw === cachedClientTimerRaw) {
+      return cachedClientTimerSnapshot;
+    }
+    cachedClientTimerRaw = raw;
+    if (!raw) {
+      cachedClientTimerSnapshot = DEFAULT_SERVER_TIMER_STATE;
+      return cachedClientTimerSnapshot;
+    }
+    const parsed = JSON.parse(raw) as Partial<HabitTimerState>;
+    cachedClientTimerSnapshot = {
+      habitId: String(parsed.habitId || "habit-guitar-30"),
+      isRunning: Boolean(parsed.isRunning),
+      startedAtMs:
+        typeof parsed.startedAtMs === "number" ? parsed.startedAtMs : null,
+      accumulatedSec: Math.max(0, Number(parsed.accumulatedSec) || 0),
+      sessionStartedIso:
+        typeof parsed.sessionStartedIso === "string"
+          ? parsed.sessionStartedIso
+          : null,
+      targetChimeFired: Boolean(parsed.targetChimeFired),
+    };
+    return cachedClientTimerSnapshot;
+  } catch {
+    return DEFAULT_SERVER_TIMER_STATE;
+  }
+}
+
+function writeHabitTimerSnapshot(next: HabitTimerState) {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = JSON.stringify(next);
+    window.localStorage.setItem(HABIT_TIMER_STORAGE_KEY, raw);
+    cachedClientTimerRaw = raw;
+    cachedClientTimerSnapshot = next;
+  } catch {
+    // Ignore storage quota errors
+  }
+  notifyRrStore();
+}
+
+function playCompletionChime() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = [523.25, 659.25, 783.99]; // C5, E5, G5
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const start = ctx.currentTime + idx * 0.16;
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.45);
+    });
+  } catch {
+    // Ignore audio autoplay blocks
+  }
+}
+
 const rrStoreListeners = new Set<() => void>();
 function subscribeRrStore(cb: () => void) {
   rrStoreListeners.add(cb);
@@ -90,14 +190,15 @@ interface JournalDashboardProps {
   initialCashflows: Cashflow[];
   initialPlan: TradingPlan | null;
   initialAssets: PortfolioAsset[];
+  initialVault: import("@/lib/types").PersonalVaultState;
 }
 
-type ActiveTab =
+type PrimaryTab = "pockets" | "habits" | "wallet" | "trading";
+type TradingSubTab =
   | "overview"
-  | "wallet"
+  | "trades"
   | "calendar"
   | "target"
-  | "trades"
   | "vouchers"
   | "cex";
 type SortField = "date" | "real_pnl" | "raw_pnl";
@@ -118,11 +219,19 @@ export function JournalDashboard({
   initialCashflows,
   initialPlan,
   initialAssets,
+  initialVault,
 }: JournalDashboardProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const [primaryTab, setPrimaryTab] = useState<PrimaryTab>("pockets");
+  const [tradingSubTab, setTradingSubTab] = useState<TradingSubTab>("overview");
+  const [vault, setVault] = useState(initialVault);
+
+  const openTradingSubTab = useCallback((sub: TradingSubTab) => {
+    setPrimaryTab("trading");
+    setTradingSubTab(sub);
+  }, []);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("all");
   const [marginFilter, setMarginFilter] = useState<"all" | "real" | "voucher">(
     "all"
@@ -394,6 +503,387 @@ export function JournalDashboard({
       // Ignore
     }
   }
+
+  // Personal Vault (Goal Pockets + Habits + Sessions) Cloud Persistence
+  const handleSaveVault = useCallback(
+    async (nextVault: import("@/lib/types").PersonalVaultState) => {
+      setVault(nextVault);
+      const res = await fetch("/api/vault", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vault: nextVault }),
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || "Gagal menyimpan data kantong & habit");
+      }
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json?.vault) {
+          setVault(json.vault);
+        }
+      }
+    },
+    []
+  );
+
+  // Persistent Cross-Tab Habit Timer & Live Clock
+  const rawTimerState = useSyncExternalStore(
+    subscribeRrStore,
+    readHabitTimerSnapshot,
+    () => DEFAULT_SERVER_TIMER_STATE
+  );
+
+  const timerState: HabitTimerState = useMemo(() => {
+    const validHabit = vault.habits.some((h) => h.id === rawTimerState.habitId);
+    if (validHabit || vault.habits.length === 0) return rawTimerState;
+    return {
+      ...rawTimerState,
+      habitId: vault.habits[0].id,
+    };
+  }, [rawTimerState, vault.habits]);
+
+  const [nowMs, setNowMs] = useState<number>(0);
+
+  useEffect(() => {
+    const initialTick = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, 0);
+    const intervalMs = timerState.isRunning ? 1000 : 15_000;
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, intervalMs);
+    return () => {
+      window.clearTimeout(initialTick);
+      window.clearInterval(id);
+    };
+  }, [timerState.isRunning]);
+
+  const effectiveNowMs = isHydrated && nowMs > 0 ? nowMs : 0;
+  const liveTimerElapsedSec = getLiveElapsedSeconds(timerState, effectiveNowMs);
+  const activeTimerHabit = useMemo(
+    () =>
+      vault.habits.find((h) => h.id === timerState.habitId) ??
+      vault.habits[0] ??
+      null,
+    [vault.habits, timerState.habitId]
+  );
+
+  // Fire completion chime & OS notification once when timer crosses targetMinutes * 60
+  useEffect(() => {
+    if (
+      !isHydrated ||
+      !timerState.isRunning ||
+      timerState.targetChimeFired ||
+      !activeTimerHabit
+    ) {
+      return;
+    }
+    const targetSec = activeTimerHabit.targetMinutes * 60;
+    if (liveTimerElapsedSec >= targetSec) {
+      writeHabitTimerSnapshot({
+        ...timerState,
+        targetChimeFired: true,
+      });
+      playCompletionChime();
+      if (notifPermission === "granted" && typeof window !== "undefined") {
+        try {
+          new window.Notification(
+            `Target ${activeTimerHabit.name} (${activeTimerHabit.targetMinutes}m) Tercapai! 🎉`,
+            {
+              body: "Kerja bagus! Klik Simpan Sesi untuk mencatat ke kalender harianmu.",
+              icon: "/icon.svg",
+              tag: `habit-done-${activeTimerHabit.id}`,
+            }
+          );
+        } catch {
+          // Ignore Notification errors
+        }
+      }
+    }
+  }, [
+    isHydrated,
+    timerState,
+    activeTimerHabit,
+    liveTimerElapsedSec,
+    notifPermission,
+  ]);
+
+  function handleSelectTimerHabit(habitId: string) {
+    writeHabitTimerSnapshot({
+      habitId,
+      isRunning: false,
+      startedAtMs: null,
+      accumulatedSec: 0,
+      sessionStartedIso: null,
+      targetChimeFired: false,
+    });
+  }
+
+  function handleTimerStart(habitId: string) {
+    const now = getWallClockMs();
+    writeHabitTimerSnapshot({
+      habitId,
+      isRunning: true,
+      startedAtMs: now,
+      accumulatedSec: 0,
+      sessionStartedIso: new Date(now).toISOString(),
+      targetChimeFired: false,
+    });
+    setNowMs(now);
+  }
+
+  function handleTimerPause() {
+    if (!timerState.isRunning) return;
+    const now = getWallClockMs();
+    const totalElapsed = getLiveElapsedSeconds(timerState, now);
+    writeHabitTimerSnapshot({
+      ...timerState,
+      isRunning: false,
+      startedAtMs: null,
+      accumulatedSec: totalElapsed,
+    });
+    setNowMs(now);
+  }
+
+  function handleTimerResume() {
+    if (timerState.isRunning) return;
+    const now = getWallClockMs();
+    writeHabitTimerSnapshot({
+      ...timerState,
+      isRunning: true,
+      startedAtMs: now,
+      sessionStartedIso:
+        timerState.sessionStartedIso ?? new Date(now).toISOString(),
+    });
+    setNowMs(now);
+  }
+
+  function handleTimerReset() {
+    writeHabitTimerSnapshot({
+      habitId: timerState.habitId,
+      isRunning: false,
+      startedAtMs: null,
+      accumulatedSec: 0,
+      sessionStartedIso: null,
+      targetChimeFired: false,
+    });
+  }
+
+  async function handleTimerFinishAndSave(note?: string) {
+    const now = getWallClockMs();
+    const durationSec = Math.max(1, getLiveElapsedSeconds(timerState, now));
+    const endDt = new Date(now);
+    const startIso =
+      timerState.sessionStartedIso ??
+      new Date(now - durationSec * 1000).toISOString();
+    const dateKey = toLocalDateKey(endDt);
+    const habitObj =
+      vault.habits.find((h) => h.id === timerState.habitId) ?? vault.habits[0];
+    if (!habitObj) return;
+
+    const newSession: import("@/lib/types").HabitSession = {
+      id: makeVaultId("hs"),
+      habitId: habitObj.id,
+      dateKey,
+      durationSeconds: durationSec,
+      startedAt: startIso,
+      endedAt: endDt.toISOString(),
+      note: note ?? null,
+    };
+
+    writeHabitTimerSnapshot({
+      habitId: habitObj.id,
+      isRunning: false,
+      startedAtMs: null,
+      accumulatedSec: 0,
+      sessionStartedIso: null,
+      targetChimeFired: false,
+    });
+
+    await handleSaveVault({
+      ...vault,
+      habitSessions: [newSession, ...vault.habitSessions],
+    });
+    setBannerMsg({
+      type: "ok",
+      text: `Sesi "${habitObj.name}" (${Math.floor(durationSec / 60)}m ${durationSec % 60}d) berhasil disimpan ke kalender!`,
+    });
+  }
+
+  async function handleLogManualSession(
+    habitId: string,
+    dateKey: string,
+    minutes: number,
+    note?: string
+  ) {
+    const durationSec = Math.max(60, Math.round(minutes * 60));
+    const nowIso = new Date().toISOString();
+    const habitObj = vault.habits.find((h) => h.id === habitId);
+    const newSession: import("@/lib/types").HabitSession = {
+      id: makeVaultId("hs"),
+      habitId,
+      dateKey,
+      durationSeconds: durationSec,
+      startedAt: nowIso,
+      endedAt: nowIso,
+      note: note ?? null,
+    };
+    await handleSaveVault({
+      ...vault,
+      habitSessions: [newSession, ...vault.habitSessions],
+    });
+    setBannerMsg({
+      type: "ok",
+      text: `Sesi "${habitObj?.name ?? "Rutinitas"}" (${minutes} menit) tercatat di tanggal ${dateKey}!`,
+    });
+  }
+
+  async function handleDeleteHabitSession(sessionId: string) {
+    await handleSaveVault({
+      ...vault,
+      habitSessions: vault.habitSessions.filter((s) => s.id !== sessionId),
+    });
+  }
+
+  async function handleSaveHabitsConfig(
+    nextHabits: import("@/lib/types").HabitDefinition[]
+  ) {
+    await handleSaveVault({
+      ...vault,
+      habits: nextHabits,
+    });
+    setBannerMsg({
+      type: "ok",
+      text: "Pengaturan rutinitas & jam pengingat diperbarui.",
+    });
+  }
+
+  // Automatic Daily Habit Reminder (checks HH:mm & incomplete daily target)
+  const habitRemAckRaw = useSyncExternalStore(
+    subscribeRrStore,
+    () => {
+      if (typeof window === "undefined") return "{}";
+      return window.localStorage.getItem(HABIT_REM_ACK_STORAGE_KEY) || "{}";
+    },
+    () => "{}"
+  );
+
+  const dueHabitReminders = useMemo(() => {
+    if (!isHydrated || effectiveNowMs <= 0) return [];
+    const nowDt = new Date(effectiveNowMs);
+    const todayKey = toLocalDateKey(nowDt);
+    const currentHhMm = `${String(nowDt.getHours()).padStart(2, "0")}:${String(
+      nowDt.getMinutes()
+    ).padStart(2, "0")}`;
+
+    let ackMap: Record<string, boolean> = {};
+    try {
+      ackMap = JSON.parse(habitRemAckRaw) as Record<string, boolean>;
+    } catch {
+      ackMap = {};
+    }
+
+    return vault.habits
+      .map((h) => {
+        if (!h.reminderEnabled) return null;
+        if (currentHhMm < h.reminderTime) return null;
+        if (timerState.isRunning && timerState.habitId === h.id) return null;
+
+        const ackKey = `${todayKey}:${h.id}`;
+        if (ackMap[ackKey]) return null;
+
+        const doneSec = vault.habitSessions
+          .filter((s) => s.habitId === h.id && s.dateKey === todayKey)
+          .reduce((acc, s) => acc + s.durationSeconds, 0);
+        const targetSec = h.targetMinutes * 60;
+        if (doneSec >= targetSec) return null;
+
+        const remainingMin = Math.max(
+          1,
+          Math.ceil((targetSec - doneSec) / 60)
+        );
+        return {
+          habit: h,
+          ackKey,
+          remainingMin,
+        };
+      })
+      .filter(
+        (
+          item
+        ): item is {
+          habit: import("@/lib/types").HabitDefinition;
+          ackKey: string;
+          remainingMin: number;
+        } => item !== null
+      );
+  }, [
+    isHydrated,
+    effectiveNowMs,
+    habitRemAckRaw,
+    vault.habits,
+    vault.habitSessions,
+    timerState.isRunning,
+    timerState.habitId,
+  ]);
+
+  const firedHabitNotifKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (
+      !isHydrated ||
+      notifPermission !== "granted" ||
+      dueHabitReminders.length === 0 ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    for (const item of dueHabitReminders) {
+      if (firedHabitNotifKeysRef.current.has(item.ackKey)) continue;
+      firedHabitNotifKeysRef.current.add(item.ackKey);
+      try {
+        new window.Notification(`Waktunya Rutinitas: ${item.habit.name}`, {
+          body: `Jadwal ${item.habit.reminderTime} — kurang ${item.remainingMin} menit latihan hari ini. Yuk mulai sesi!`,
+          icon: "/icon.svg",
+          tag: `habit-rem-${item.ackKey}`,
+        });
+      } catch {
+        // Ignore Notification errors
+      }
+    }
+  }, [isHydrated, notifPermission, dueHabitReminders]);
+
+  function handleDismissHabitReminder(ackKey: string) {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(HABIT_REM_ACK_STORAGE_KEY);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+      parsed[ackKey] = true;
+      window.localStorage.setItem(
+        HABIT_REM_ACK_STORAGE_KEY,
+        JSON.stringify(parsed)
+      );
+    } catch {
+      // Ignore
+    }
+    notifyRrStore();
+  }
+
+  const activeTimerSummary = useMemo(() => {
+    if (!activeTimerHabit) return null;
+    if (!timerState.isRunning && liveTimerElapsedSec === 0) return null;
+    const rem = activeTimerHabit.targetMinutes * 60 - liveTimerElapsedSec;
+    const formattedClock =
+      rem < 0
+        ? `+${formatClockMmSs(Math.abs(rem))}`
+        : formatClockMmSs(rem);
+    return {
+      habitId: activeTimerHabit.id,
+      habitName: activeTimerHabit.name,
+      formattedClock,
+      isRunning: timerState.isRunning,
+    };
+  }, [activeTimerHabit, timerState.isRunning, liveTimerElapsedSec]);
 
   const sortedFilteredTrades = useMemo(() => {
     const filtered = initialTrades.filter((t) => {
@@ -744,56 +1234,67 @@ export function JournalDashboard({
   const activeAccountObj =
     selectedAccountId !== "all" ? accountMap.get(selectedAccountId) : null;
 
-  const TAB_LABELS: Record<ActiveTab, string> = {
-    overview: "Dompet Target Utama",
-    wallet: "Masuk/Keluar & Aset Live",
-    calendar: "Kalender PnL Harian",
-    target: "Pengaturan Target & Risiko ($)",
-    trades: "Jurnal Transaksi",
-    vouchers: "Inventori Voucher & Kas",
-    cex: "Sumber CEX & API",
+  const PRIMARY_TAB_LABELS: Record<PrimaryTab, string> = {
+    pockets: "Kantong Target & Fokus Harian",
+    habits: "Rutinitas Harian & Kalender",
+    wallet: "Kas Masuk/Keluar & Aset Live",
+    trading: "Mode Trading & Jurnal CEX",
   };
+
+  const activeFocusPocket = useMemo(() => {
+    if (vault.pockets.length === 0) return null;
+    return (
+      vault.pockets.find((p) => p.id === vault.activePocketId) ??
+      vault.pockets[0]
+    );
+  }, [vault.pockets, vault.activePocketId]);
 
   function renderSidebarContents(closeDrawerOnSelect: boolean) {
     const navItems: {
-      id: ActiveTab;
+      id: PrimaryTab;
       label: string;
       count?: number;
       icon: typeof LayoutDashboard;
     }[] = [
-      { id: "overview", label: "Dompet Target", icon: LayoutDashboard },
+      {
+        id: "pockets",
+        label: "Kantong & Fokus",
+        count: vault.pockets.length > 0 ? vault.pockets.length : undefined,
+        icon: Target,
+      },
+      {
+        id: "habits",
+        label: "Habit & Kalender",
+        count: vault.habits.length,
+        icon: Music,
+      },
       {
         id: "wallet",
         label: "Kas & Aset Live",
-        count: portfolioAssets.length,
+        count: portfolioAssets.length > 0 ? portfolioAssets.length : undefined,
         icon: Wallet,
       },
       {
-        id: "trades",
-        label: "Jurnal Trade",
-        count: initialTrades.length,
-        icon: BookOpen,
-      },
-      { id: "calendar", label: "Kalender PnL", icon: CalendarDays },
-      { id: "target", label: "Atur Target ($)", icon: Target },
-      {
-        id: "vouchers",
-        label: "Voucher & Bonus",
-        count: initialVouchers.filter((v) => v.status === "active").length,
-        icon: Ticket,
-      },
-      {
-        id: "cex",
-        label: "Sumber CEX",
-        count: initialAccounts.length,
-        icon: Layers,
+        id: "trading",
+        label: "Mode Trading",
+        count: initialTrades.length > 0 ? initialTrades.length : undefined,
+        icon: TrendingUp,
       },
     ];
 
-    const dailyClamped = Math.max(
-      0,
-      Math.min(100, Math.round(disciplineCounters.dailyProgressPct))
-    );
+    const pocketPct = activeFocusPocket
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              (activeFocusPocket.savedUsd /
+                Math.max(1, activeFocusPocket.targetUsd)) *
+                100
+            )
+          )
+        )
+      : 0;
 
     return (
       <>
@@ -811,7 +1312,7 @@ export function JournalDashboard({
                 TradxxJ
               </span>
               <span className="ml-1.5 rounded-full bg-[#F0FDFA] px-2 py-0.5 text-[10px] font-semibold text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20">
-                Dompet
+                Simple
               </span>
             </div>
           </div>
@@ -828,52 +1329,73 @@ export function JournalDashboard({
           ) : null}
         </div>
 
-        {/* Navigation + Mini Wallet Summary + Collapsible CEX Filter Group */}
+        {/* Navigation + Mini Focus Summary + Optional Trading Filter */}
         <div className="flex-1 overflow-y-auto p-3 space-y-5">
-          {/* Mini Target Wallet Card inside Sidebar */}
-          <div className="wallet-hero-surface rounded-xl p-3.5 text-white space-y-2.5">
+          {/* Mini Focus Card inside Sidebar */}
+          <button
+            type="button"
+            onClick={() => {
+              setPrimaryTab("pockets");
+              if (closeDrawerOnSelect) setMobileNavOpen(false);
+            }}
+            className="cursor-pointer w-full text-left wallet-hero-surface rounded-xl p-3.5 text-white space-y-2.5"
+          >
             <div className="flex items-center justify-between text-[11px] text-teal-100/85">
-              <span>Total Saldo &amp; Aset</span>
-              <span className="rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-teal-100">
-                Live
+              <span className="truncate">
+                {activeFocusPocket
+                  ? `Fokus: ${activeFocusPocket.name}`
+                  : "Total Kas & Aset"}
+              </span>
+              <span className="shrink-0 rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-teal-100">
+                {activeFocusPocket ? `${pocketPct}%` : "Live"}
               </span>
             </div>
-            <div className="tabular-nums">
-              <p className="font-display text-lg font-bold leading-tight text-white">
-                {fmtUsd(combinedNetWorthUsd, false)}
-              </p>
-              <p className="text-[11px] text-teal-100/80 truncate">
-                ≈ {formatIdr(combinedNetWorthUsd * market.usdToIdr)}
-              </p>
-            </div>
-            <div className="space-y-1 pt-0.5">
-              <div className="flex items-center justify-between text-[10px] tabular-nums text-teal-100/85">
-                <span>Kantong Harian</span>
-                <span>{disciplineCounters.dailyProgressPct}%</span>
+            {activeFocusPocket ? (
+              <>
+                <div className="tabular-nums">
+                  <p className="font-display text-lg font-bold leading-tight text-white">
+                    {fmtUsd(activeFocusPocket.savedUsd, false)}{" "}
+                    <span className="text-xs font-normal text-teal-200">
+                      / {fmtUsd(activeFocusPocket.targetUsd, false)}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-teal-100/80 truncate">
+                    ≈ {formatIdr(activeFocusPocket.savedUsd * market.usdToIdr)}
+                  </p>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className="h-full rounded-full bg-emerald-300 transition-all duration-300"
+                    style={{ width: `${pocketPct}%` }}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="tabular-nums">
+                <p className="font-display text-lg font-bold leading-tight text-white">
+                  {fmtUsd(combinedNetWorthUsd, false)}
+                </p>
+                <p className="text-[11px] text-teal-100/80 truncate">
+                  ≈ {formatIdr(combinedNetWorthUsd * market.usdToIdr)}
+                </p>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-                <div
-                  className="h-full rounded-full bg-emerald-300 transition-all duration-300 motion-reduce:transition-none"
-                  style={{ width: `${dailyClamped}%` }}
-                />
-              </div>
-            </div>
-          </div>
+            )}
+          </button>
 
           <ul role="list" className="space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
-              const active = activeTab === item.id;
+              const active = primaryTab === item.id;
               return (
                 <li key={item.id}>
                   <button
                     type="button"
                     aria-current={active ? "page" : undefined}
                     onClick={() => {
-                      setActiveTab(item.id);
+                      setPrimaryTab(item.id);
                       if (closeDrawerOnSelect) setMobileNavOpen(false);
                     }}
-                    className={`cursor-pointer flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                    className={`cursor-pointer flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
                       active
                         ? "bg-[#0F766E] font-semibold text-white shadow-2xs"
                         : "text-slate-600 hover:bg-white hover:text-slate-900"
@@ -903,83 +1425,85 @@ export function JournalDashboard({
             })}
           </ul>
 
-          {/* Collapsible CEX Accounts Filter (dashboards.md §2c) */}
-          <details open className="group">
-            <summary className="flex cursor-pointer list-none items-center justify-between px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm">
-              <span>Filter Akun CEX</span>
-              <ChevronDown
-                aria-hidden="true"
-                className="h-3.5 w-3.5 text-slate-500 transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
-              />
-            </summary>
+          {/* Collapsible CEX Accounts Filter — shown only inside Mode Trading so non-traders have zero clutter */}
+          {primaryTab === "trading" ? (
+            <details open className="group border-t border-slate-200 pt-3">
+              <summary className="flex cursor-pointer list-none items-center justify-between px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm">
+                <span>Filter Akun CEX</span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 text-slate-500 transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
+                />
+              </summary>
 
-            <ul role="list" className="mt-1.5 space-y-0.5">
-              <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedAccountId("all");
-                    if (closeDrawerOnSelect) setMobileNavOpen(false);
-                  }}
-                  className={`cursor-pointer flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                    selectedAccountId === "all"
-                      ? "bg-slate-200/75 font-medium text-slate-900"
-                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                  }`}
-                >
-                  <span>Semua Sumber</span>
-                  <span className="text-xs tabular-nums text-slate-600">
-                    {initialAccounts.length}
-                  </span>
-                </button>
-              </li>
+              <ul role="list" className="mt-1.5 space-y-0.5">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedAccountId("all");
+                      if (closeDrawerOnSelect) setMobileNavOpen(false);
+                    }}
+                    className={`cursor-pointer flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                      selectedAccountId === "all"
+                        ? "bg-slate-200/75 font-medium text-slate-900"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    }`}
+                  >
+                    <span>Semua Sumber</span>
+                    <span className="text-xs tabular-nums text-slate-600">
+                      {initialAccounts.length}
+                    </span>
+                  </button>
+                </li>
 
-              {initialAccounts.map((acc) => {
-                const isSelected = selectedAccountId === acc.id;
-                return (
-                  <li key={acc.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedAccountId(acc.id);
-                        if (closeDrawerOnSelect) setMobileNavOpen(false);
-                      }}
-                      className={`cursor-pointer flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                        isSelected
-                          ? "bg-slate-200/75 font-medium text-slate-900"
-                          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                      }`}
-                    >
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: acc.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{acc.account_label}</span>
-                    </button>
-                  </li>
-                );
-              })}
+                {initialAccounts.map((acc) => {
+                  const isSelected = selectedAccountId === acc.id;
+                  return (
+                    <li key={acc.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedAccountId(acc.id);
+                          if (closeDrawerOnSelect) setMobileNavOpen(false);
+                        }}
+                        className={`cursor-pointer flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
+                          isSelected
+                            ? "bg-slate-200/75 font-medium text-slate-900"
+                            : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        }`}
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: acc.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{acc.account_label}</span>
+                      </button>
+                    </li>
+                  );
+                })}
 
-              <li className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (closeDrawerOnSelect) setMobileNavOpen(false);
-                    setEditingAccount(null);
-                    setAccountModalOpen(true);
-                  }}
-                  className="cursor-pointer flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-[#F0FDFA] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                >
-                  <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-                  <span>Tambah Akun CEX</span>
-                </button>
-              </li>
-            </ul>
-          </details>
+                <li className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (closeDrawerOnSelect) setMobileNavOpen(false);
+                      setEditingAccount(null);
+                      setAccountModalOpen(true);
+                    }}
+                    className="cursor-pointer flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-[#F0FDFA] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                  >
+                    <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>Tambah Akun CEX</span>
+                  </button>
+                </li>
+              </ul>
+            </details>
+          ) : null}
         </div>
 
-        {/* Sidebar Footer (dashboards.md §2d) */}
+        {/* Sidebar Footer */}
         <div className="border-t border-slate-200 p-3 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="truncate text-[13px] font-medium text-slate-900">
@@ -1277,7 +1801,7 @@ export function JournalDashboard({
         <div className="flex h-full flex-col">{renderSidebarContents(true)}</div>
       </dialog>
 
-      {/* Topbar Header — 56px solid white, single border-b, zero glassmorphism (dashboards.md §3) */}
+      {/* Topbar Header — 56px solid white, single border-b */}
       <header className="sticky top-0 z-10 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 md:px-6">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
@@ -1298,9 +1822,9 @@ export function JournalDashboard({
               /
             </li>
             <li className="font-display font-semibold text-slate-900 truncate">
-              {TAB_LABELS[activeTab]}
+              {PRIMARY_TAB_LABELS[primaryTab]}
             </li>
-            {activeAccountObj ? (
+            {primaryTab === "trading" && activeAccountObj ? (
               <>
                 <li className="text-slate-300" aria-hidden="true">
                   /
@@ -1331,46 +1855,92 @@ export function JournalDashboard({
 
         {/* Action Cluster */}
         <div className="flex items-center gap-2 shrink-0">
-          {disciplineCounters.dailyRrReminder.shouldAutoPopup ? (
-            <button
-              type="button"
-              onClick={() => setManualRrModalOpen(true)}
-              className={`cursor-pointer hidden sm:inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                disciplineCounters.isDailyLockedOut
-                  ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
-                  : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-              }`}
-            >
-              <BellRing aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>
-                {disciplineCounters.isDailyLockedOut
-                  ? `Stop Rugi ${fmtUsd(disciplineCounters.todayRealPnl)}`
-                  : `Target ${fmtUsd(disciplineCounters.todayRealPnl)} ✓`}
-              </span>
-            </button>
+          {/* Live Cross-Tab Habit Timer Pill */}
+          {activeTimerSummary ? (
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#0F766E]/30 bg-[#F0FDFA] px-2.5 py-1 text-xs font-semibold text-[#0F766E]">
+              <button
+                type="button"
+                onClick={() => setPrimaryTab("habits")}
+                className="cursor-pointer inline-flex items-center gap-1.5 hover:underline"
+              >
+                <span className="hidden sm:inline truncate max-w-28">
+                  {activeTimerSummary.habitName}
+                </span>
+                <span className="font-mono font-bold tabular-nums">
+                  {activeTimerSummary.formattedClock}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={
+                  activeTimerSummary.isRunning
+                    ? handleTimerPause
+                    : handleTimerResume
+                }
+                aria-label={
+                  activeTimerSummary.isRunning
+                    ? "Pause latihan"
+                    : "Lanjutkan latihan"
+                }
+                className="cursor-pointer rounded-md bg-[#0F766E] p-1 text-white hover:bg-[#115E59]"
+              >
+                {activeTimerSummary.isRunning ? (
+                  <Pause aria-hidden="true" className="h-3 w-3" />
+                ) : (
+                  <Play aria-hidden="true" className="h-3 w-3" />
+                )}
+              </button>
+            </div>
           ) : null}
 
-          <button
-            type="button"
-            onClick={() => setCsvModalOpen(true)}
-            className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
-          >
-            <FileSpreadsheet
-              aria-hidden="true"
-              className="h-3.5 w-3.5 text-[#0F766E]"
-            />
-            <span>Multi-Paste / AI</span>
-          </button>
+          {primaryTab === "trading" ? (
+            <>
+              {disciplineCounters.dailyRrReminder.shouldAutoPopup ? (
+                <button
+                  type="button"
+                  onClick={() => setManualRrModalOpen(true)}
+                  className={`cursor-pointer hidden sm:inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition-colors ${
+                    disciplineCounters.isDailyLockedOut
+                      ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                      : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                  }`}
+                >
+                  <BellRing aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>
+                    {disciplineCounters.isDailyLockedOut
+                      ? `Stop Rugi ${fmtUsd(disciplineCounters.todayRealPnl)}`
+                      : `Target ${fmtUsd(disciplineCounters.todayRealPnl)} ✓`}
+                  </span>
+                </button>
+              ) : null}
 
-          <button
-            type="button"
-            disabled={initialAccounts.length === 0}
-            onClick={() => setTradeModalOpen(true)}
-            className="cursor-pointer inline-flex items-center gap-1.5 rounded-md bg-[#0F766E] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
-          >
-            <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>Catat Trade</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setCsvModalOpen(true)}
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <FileSpreadsheet
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 text-[#0F766E]"
+                />
+                <span>Multi-Paste / AI</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={initialAccounts.length === 0}
+                onClick={() => setTradeModalOpen(true)}
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-md bg-[#0F766E] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                <span>Catat Trade</span>
+              </button>
+            </>
+          ) : (
+            <span className="hidden sm:inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold tabular-nums text-slate-700">
+              $1 = {formatIdr(market.usdToIdr)}
+            </span>
+          )}
         </div>
       </header>
 
@@ -1399,452 +1969,100 @@ export function JournalDashboard({
             </div>
           ) : null}
 
-          {/* Automatic Daily Dollar Target / Loss Reminder Banner */}
-          <DailyRrReminderBanner
-            counters={disciplineCounters}
-            notifPermission={notifPermission}
-            onRequestNotifPermission={handleRequestNotifPermission}
-            onOpenDetail={
-              disciplineCounters.dailyRrReminder.shouldAutoPopup
-                ? () => setManualRrModalOpen(true)
-                : undefined
-            }
-          />
-
-          {/* Expiring Voucher Semantic Alert */}
-          {analytics.expiringSoonVouchers.length > 0 ? (
-            <div
-              role="alert"
-              className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-[#B45309]"
+          {/* Automatic Daily Habit Routine Reminder Banner (Gitar, Drum, etc.) */}
+          {dueHabitReminders.length > 0 ? (
+            <section
+              aria-label="Pengingat rutinitas harian"
+              className="rounded-2xl border border-amber-300 bg-amber-50/90 p-4 shadow-2xs space-y-2.5"
             >
-              <AlertTriangle
-                aria-hidden="true"
-                className="mt-0.5 h-4 w-4 shrink-0"
-              />
-              <div>
-                <span className="font-semibold">
-                  Voucher Mendekati Kedaluwarsa:{" "}
-                </span>
-                {analytics.expiringSoonVouchers.map((v, i) => {
-                  const acc = accountMap.get(v.account_id);
-                  const rem = Math.max(
-                    0,
-                    Number(v.amount) - Number(v.used_amount)
-                  );
-                  return (
-                    <span key={v.id} className="tabular-nums">
-                      {i > 0 ? " • " : ""}
-                      {acc?.exchange_name} {v.title} (Sisa ${rem.toFixed(2)},
-                      exp {v.expires_at?.slice(0, 10)})
+              {dueHabitReminders.map(({ habit, ackKey, remainingMin }) => (
+                <div
+                  key={ackKey}
+                  className="flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white"
+                      style={{ backgroundColor: habit.color || "#0F766E" }}
+                    >
+                      <HabitIconBadge icon={habit.icon} />
                     </span>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-amber-950">
+                        Waktunya Rutinitas: {habit.name} (Jadwal{" "}
+                        {habit.reminderTime})
+                      </p>
+                      <p className="text-[11px] text-amber-800">
+                        Kurang <strong>{remainingMin} menit</strong> lagi untuk
+                        menuntaskan target {habit.targetMinutes} menit hari ini.
+                      </p>
+                    </div>
+                  </div>
 
-          {/* Clean First-Run Empty Ledger State when 0 CEX accounts exist (hidden on Kas & Aset tab) */}
-          {initialAccounts.length === 0 && activeTab !== "wallet" ? (
-            <section className="wallet-card rounded-2xl border border-slate-200 bg-white p-6 sm:p-7">
-              <div className="max-w-2xl">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#0F766E]">
-                  Mulai Cepat Dompet &amp; CEX
-                </p>
-                <h1 className="mt-1 font-display text-lg font-semibold text-slate-900">
-                  Aktifkan 5 sumber CEX sekaligus, tempel Multi-Paste, atau
-                  catat Aset Fiat &amp; Crypto
-                </h1>
-                <p className="mt-1.5 text-sm text-slate-600">
-                  Kamu bisa langsung mencatat uang masuk/keluar &amp; aset live
-                  CoinGecko, atau inisialisasi 5 akun CEX dalam satu klik.
-                </p>
-                <div className="mt-5 flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={seedingPresets}
-                    onClick={handleQuickStarter5Cex}
-                    className="cursor-pointer inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#115E59] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
-                  >
-                    {seedingPresets ? (
-                      <Loader2
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
-                      />
-                    ) : null}
-                    <span>
-                      Inisialisasi 5 CEX (Bybit, Binance, Gate.io, WEEX, Bitget)
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("wallet")}
-                    className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[#0F766E]/30 bg-[#F0FDFA] px-3.5 py-2 text-xs font-semibold text-[#0F766E] hover:bg-[#CCFBF1]/60 transition-colors duration-150 motion-reduce:transition-none"
-                  >
-                    <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
-                    <span>Buka Kas &amp; Aset Live</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setCsvModalOpen(true)}
-                    className="cursor-pointer rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none"
-                  >
-                    Multi-Paste / SS AI
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleTimerStart(habit.id);
+                        setPrimaryTab("habits");
+                      }}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#115E59]"
+                    >
+                      <Play aria-hidden="true" className="h-3 w-3" />
+                      <span>Mulai Sekarang</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDismissHabitReminder(ackKey)}
+                      className="cursor-pointer rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Nanti
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ))}
             </section>
           ) : null}
 
-          {/* VIEW 1: DOMPET TARGET OVERVIEW */}
-          {activeTab === "overview" ? (
-            <div className="space-y-6">
-              {/* Hero Dompet Target Fintech Wallet Card */}
-              <section
-                aria-label="Dompet target utama"
-                className="wallet-hero-surface rounded-2xl p-5 sm:p-6 text-white"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-2.5 py-0.5 text-[11px] font-medium text-[#CCFBF1]">
-                        <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
-                        <span>Dompet Target &amp; Kekayaan</span>
-                      </span>
-                      <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-emerald-200">
-                        CoinGecko $1 = {formatIdr(market.usdToIdr)}
-                      </span>
-                    </div>
-
-                    <p className="pt-2 text-xs font-medium text-teal-100/85">
-                      Total Saldo Dompet &amp; Aset Gabungan
-                    </p>
-                    <div className="flex flex-wrap items-baseline gap-3">
-                      <p className="font-display text-3xl sm:text-4xl font-bold tracking-tight tabular-nums text-white">
-                        {fmtUsd(combinedNetWorthUsd, false)}
-                      </p>
-                      <span className="text-sm font-medium tabular-nums text-teal-100/85">
-                        ≈ {formatIdr(combinedNetWorthUsd * market.usdToIdr)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("wallet")}
-                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-[#08332E] hover:bg-teal-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                    >
-                      <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span>Masuk/Keluar &amp; Aset Live</span>
-                      <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("target")}
-                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-3.5 py-2 text-xs font-semibold text-white ring-1 ring-white/20 hover:bg-white/20 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                    >
-                      <Target aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span>Atur Target ($)</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 4 Sub-Pocket Metrics inside Hero Wallet */}
-                <div className="mt-5 grid grid-cols-2 gap-3 border-t border-white/15 pt-4 lg:grid-cols-4">
-                  <div className="rounded-xl bg-white/8 px-3.5 py-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] text-teal-100/80">
-                        Profit Trading (Uang Asli)
-                      </p>
-                      {sparklinePath ? (
-                        <svg
-                          viewBox="0 0 140 36"
-                          className="h-5 w-14 shrink-0 overflow-visible"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d={sparklinePath}
-                            fill="none"
-                            stroke={
-                              analytics.totalRealNetPnl >= 0
-                                ? "#6EE7B7"
-                                : "#FCA5A5"
-                            }
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      ) : null}
-                    </div>
-                    <p
-                      className={`mt-1 font-display text-xl font-bold tabular-nums ${
-                        analytics.totalRealNetPnl >= 0
-                          ? "text-emerald-200"
-                          : "text-rose-200"
-                      }`}
-                    >
-                      {fmtUsd(analytics.totalRealNetPnl)}
-                    </p>
-                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
-                      Modal CEX {fmtUsd(analytics.totalRealEquity, false)}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("wallet")}
-                    className="cursor-pointer rounded-xl bg-white/8 px-3.5 py-3 text-left hover:bg-white/14 transition-colors duration-150 motion-reduce:transition-none"
-                  >
-                    <p className="text-[11px] text-teal-100/80">
-                      Aset Fiat &amp; Crypto Live →
-                    </p>
-                    <p className="mt-1 font-display text-xl font-bold tabular-nums text-white">
-                      {fmtUsd(totalPortfolioUsd, false)}
-                    </p>
-                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75 truncate">
-                      {portfolioAssets.length} aset •{" "}
-                      {formatIdr(totalPortfolioUsd * market.usdToIdr)}
-                    </p>
-                  </button>
-
-                  <div className="rounded-xl bg-white/8 px-3.5 py-3">
-                    <p className="text-[11px] text-teal-100/80">
-                      Performa Strategi (Skill)
-                    </p>
-                    <p className="mt-1 font-display text-xl font-bold tabular-nums text-white">
-                      {analytics.skillWinRate}% Win
-                    </p>
-                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
-                      Raw {fmtUsd(analytics.totalRawNetPnl)} ({analytics.closedTrades}{" "}
-                      trade)
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl bg-white/8 px-3.5 py-3">
-                    <p className="text-[11px] text-teal-100/80">
-                      Proteksi &amp; Cuan Voucher
-                    </p>
-                    <p className="mt-1 font-display text-xl font-bold tabular-nums text-amber-200">
-                      +{fmtUsd(analytics.totalLossSavedByVouchers, false)}
-                    </p>
-                    <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
-                      Cair {fmtUsd(analytics.realProfitFromVouchers)} • Sisa{" "}
-                      {fmtUsd(analytics.activeVoucherRemaining, false)}
-                    </p>
-                  </div>
-                </div>
-              </section>
-
-              {/* Row 1.5: 3 Visual Kantong Dompet Target Cards (Harian • Mingguan • Bulanan) */}
-              <TargetGuardrailStrip
-                counters={disciplineCounters}
-                usdToIdr={market.usdToIdr}
-                onOpenRiskTab={() => setActiveTab("target")}
-              />
-
-              {/* Row 2: Hero Chart (2fr) + CEX Contribution Ranking Panel (1fr) */}
-              <section
-                aria-label="Analisis tren dan kontribusi exchange"
-                className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]"
-              >
-                {/* Hero Trend Chart */}
-                <article className="wallet-card rounded-2xl border border-slate-200 bg-white">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
-                    <div>
-                      <h2 className="font-display text-sm font-semibold text-slate-900">
-                        Kurva Pertumbuhan Dompet vs Strategi
-                      </h2>
-                      <p className="mt-0.5 text-xs text-slate-600">
-                        Selisih vertikal menunjukkan efektivitas proteksi bonus
-                        voucher terhadap modal asli
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={initialAccounts.length === 0}
-                      onClick={() => setVoucherModalOpen(true)}
-                      className="cursor-pointer rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                    >
-                      + Catat Voucher
-                    </button>
-                  </div>
-                  <div className="px-5 py-4">
-                    <EquityChart
-                      points={analytics.equityCurve}
-                      onEmptyAction={() => setCsvModalOpen(true)}
-                    />
-                  </div>
-                </article>
-
-                {/* Side Panel: CEX Ranking BarList */}
-                <article className="wallet-card rounded-2xl border border-slate-200 bg-white flex flex-col">
-                  <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-                    <div>
-                      <h2 className="font-display text-sm font-semibold text-slate-900">
-                        Kontribusi per Sumber CEX
-                      </h2>
-                      <p className="mt-0.5 text-xs text-slate-600">
-                        Diurutkan berdasarkan Real Cash PnL
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("cex")}
-                      className="cursor-pointer text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
-                    >
-                      Kelola API
-                    </button>
-                  </div>
-
-                  <div className="flex-1 px-5 py-4">
-                    {rankedAccounts.length === 0 ? (
-                      <p className="py-8 text-center text-xs text-slate-600">
-                        Belum ada sumber CEX terdaftar.
-                      </p>
-                    ) : (
-                      <ul role="list" className="space-y-3.5">
-                        {rankedAccounts.map((item) => {
-                          const accObj = accountMap.get(item.accountId);
-                          return (
-                            <li key={item.accountId} className="space-y-1.5">
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="inline-flex items-center gap-2 font-medium text-slate-800 truncate">
-                                  <span
-                                    className="h-2 w-2 rounded-full shrink-0"
-                                    style={{ backgroundColor: item.color }}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="truncate">
-                                    {item.accountLabel}
-                                  </span>
-                                  <span className="text-slate-500 tabular-nums">
-                                    ({item.tradeCount})
-                                  </span>
-                                </span>
-
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <span
-                                    className={`font-semibold tabular-nums ${
-                                      item.realNetPnl > 0
-                                        ? "text-emerald-700"
-                                        : item.realNetPnl < 0
-                                          ? "text-red-700"
-                                          : "text-slate-700"
-                                    }`}
-                                  >
-                                    {fmtUsd(item.realNetPnl)}
-                                  </span>
-                                  {item.hasApi && accObj ? (
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        syncingAccountId === item.accountId
-                                      }
-                                      onClick={() => handleSyncApi(accObj)}
-                                      aria-label={`Sinkronisasi API ${item.accountLabel}`}
-                                      className="cursor-pointer rounded-sm p-1 text-slate-500 hover:bg-slate-100 hover:text-[#0F766E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                                    >
-                                      <RefreshCw
-                                        aria-hidden="true"
-                                        className={`h-3 w-3 ${
-                                          syncingAccountId === item.accountId
-                                            ? "animate-spin motion-reduce:animate-none"
-                                            : ""
-                                        }`}
-                                      />
-                                    </button>
-                                  ) : null}
-                                </div>
-                              </div>
-
-                              <div className="relative h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                                <div
-                                  className={`absolute inset-y-0 left-0 rounded-full ${
-                                    item.realNetPnl >= 0
-                                      ? "bg-[#0F766E]"
-                                      : "bg-red-600"
-                                  }`}
-                                  style={{ width: `${item.barPct}%` }}
-                                />
-                              </div>
-
-                              {item.voucherSaved > 0 ? (
-                                <p className="text-[11px] tabular-nums text-slate-600">
-                                  Raw: {fmtUsd(item.rawNetPnl)} • Shield Voucher
-                                  +{fmtUsd(item.voucherSaved, false)}
-                                </p>
-                              ) : null}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                </article>
-              </section>
-
-              {/* Row 3: Full-width Recent Ledger Table Drill-down */}
-              <section
-                aria-label="Transaksi terbaru"
-                className="wallet-card rounded-2xl border border-slate-200 bg-white overflow-hidden"
-              >
-                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-                  <div>
-                    <h2 className="font-display text-sm font-semibold text-slate-900">
-                      Transaksi Terakhir
-                    </h2>
-                    <p className="mt-0.5 text-xs text-slate-600">
-                      Klik tag skema margin pada baris mana pun untuk menghitung
-                      ulang dampak uang asli secara instan
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("calendar")}
-                      className="cursor-pointer inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#0F766E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
-                    >
-                      <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span>Kalender PnL</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("trades")}
-                      className="cursor-pointer text-xs font-medium text-[#0F766E] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-sm"
-                    >
-                      Buka Semua ({sortedFilteredTrades.length}) →
-                    </button>
-                  </div>
-                </div>
-
-                {renderTradesTable(sortedFilteredTrades, 8)}
-              </section>
-            </div>
-          ) : null}
-
-          {/* VIEW 1A (NEW): EASY CASH-IN/OUT & LIVE FIAT/CRYPTO ASSETS (COINGECKO) */}
-          {activeTab === "wallet" ? (
-            <WalletAssetsTab
-              accounts={initialAccounts}
-              cashflows={initialCashflows}
-              assets={portfolioAssets}
-              cexRealEquityUsd={analytics.totalRealEquity}
-              market={market}
-              marketLoading={marketLoading}
-              onRefreshMarket={refreshMarket}
-              onAssetsChanged={handleAssetsChanged}
-              onCashflowChanged={refreshData}
+          {/* PRIMARY VIEW 1: KANTONG TARGET & FOKUS HARIAN (DEFAULT SIMPLE HOME) */}
+          {primaryTab === "pockets" ? (
+            <GoalPocketsWorkspace
+              vault={vault}
+              usdToIdr={market.usdToIdr}
+              totalAssetsUsd={combinedNetWorthUsd}
+              activeTimerSummary={activeTimerSummary}
+              onSaveVault={handleSaveVault}
+              onStartHabitQuick={(habitId) => {
+                if (
+                  !timerState.isRunning ||
+                  timerState.habitId !== habitId
+                ) {
+                  handleTimerStart(habitId);
+                }
+                setPrimaryTab("habits");
+              }}
+              onOpenTab={(tab) => setPrimaryTab(tab)}
               onBannerMsg={(type, text) => setBannerMsg({ type, text })}
             />
           ) : null}
 
-          {/* VIEW 1C: KALENDER PNL HARIAN */}
-          {activeTab === "calendar" ? (
-            <PnlCalendar
+          {/* PRIMARY VIEW 2: DAILY HABIT TIMER (GITAR & DRUM 30M) + UNIFIED CALENDAR */}
+          {primaryTab === "habits" ? (
+            <HabitRoutineWorkspace
+              vault={vault}
+              timerState={timerState}
+              nowMs={effectiveNowMs}
+              onSelectTimerHabit={handleSelectTimerHabit}
+              onTimerStart={handleTimerStart}
+              onTimerPause={handleTimerPause}
+              onTimerResume={handleTimerResume}
+              onTimerReset={handleTimerReset}
+              onTimerFinishAndSave={handleTimerFinishAndSave}
+              onLogManualSession={handleLogManualSession}
+              onDeleteSession={handleDeleteHabitSession}
+              onSaveHabitsConfig={handleSaveHabitsConfig}
+              notifPermission={notifPermission}
+              onRequestNotifPermission={handleRequestNotifPermission}
               trades={initialTrades}
               accounts={initialAccounts}
               selectedAccountId={selectedAccountId}
@@ -1859,136 +2077,684 @@ export function JournalDashboard({
             />
           ) : null}
 
-          {/* VIEW 1B: TARGET & POSITION SIZING WORKSPACE */}
-          {activeTab === "target" ? (
-            <RiskTargetFullView
-              key={JSON.stringify(initialPlan)}
-              counters={disciplineCounters}
-              initialPlan={initialPlan}
-              onPlanSaved={(msg) => {
-                setBannerMsg({ type: "ok", text: msg });
-                refreshData();
-              }}
+          {/* PRIMARY VIEW 3: EASY CASH-IN/OUT & LIVE FIAT/CRYPTO ASSETS (COINGECKO) */}
+          {primaryTab === "wallet" ? (
+            <WalletAssetsTab
+              accounts={initialAccounts}
+              cashflows={initialCashflows}
+              assets={portfolioAssets}
+              cexRealEquityUsd={analytics.totalRealEquity}
+              market={market}
+              marketLoading={marketLoading}
+              onRefreshMarket={refreshMarket}
+              onAssetsChanged={handleAssetsChanged}
+              onCashflowChanged={refreshData}
+              onBannerMsg={(type, text) => setBannerMsg({ type, text })}
             />
           ) : null}
 
-          {/* VIEW 2: FULL LEDGER TABLE + TARGET PROGRESS & STATUS UI */}
-          {activeTab === "trades" ? (
+          {/* PRIMARY VIEW 4: MODE TRADING (TUCKS AWAY ALL CEX JOURNAL, TARGETS & VOUCHERS CLEANLY) */}
+          {primaryTab === "trading" ? (
             <div className="space-y-6">
-              {/* Target Progress & Status UI directly inside Jurnal Trade */}
-              <TargetGuardrailStrip
-                counters={disciplineCounters}
-                usdToIdr={market.usdToIdr}
-                onOpenRiskTab={() => setActiveTab("target")}
-              />
-
-              <section
-                aria-label="Buku besar transaksi lengkap"
-                className="rounded-lg border border-slate-200 bg-white overflow-hidden"
+              {/* Sub-Navigation Bar for Mode Trading */}
+              <div
+                role="tablist"
+                aria-label="Sub-menu Mode Trading"
+                className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs"
               >
-                {/* Filter Toolbar (dashboards.md §8) */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {/* Period filter matching Harian / Mingguan / Bulanan targets */}
-                    <div
-                      role="tablist"
-                      aria-label="Filter periode jurnal"
-                      className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5"
-                    >
-                      {(
-                        [
-                          { id: "all", label: "Semua" },
-                          { id: "today", label: "Hari Ini" },
-                          { id: "week", label: "Minggu Ini" },
-                          { id: "month", label: "Bulan Ini" },
-                        ] as const
-                      ).map((p) => {
-                        const selected = periodFilter === p.id;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={selected}
-                            onClick={() => setPeriodFilter(p.id)}
-                            className={`cursor-pointer rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                              selected
-                                ? "bg-white text-slate-900 shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                            }`}
-                          >
-                            {p.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div
-                      role="tablist"
-                      aria-label="Filter tipe margin"
-                      className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5"
-                    >
-                      {(
-                        [
-                          { id: "all", label: "Semua Margin" },
-                          { id: "real", label: "Uang Asli" },
-                          { id: "voucher", label: "Voucher / Bonus" },
-                        ] as const
-                      ).map((f) => {
-                        const selected = marginFilter === f.id;
-                        return (
-                          <button
-                            key={f.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={selected}
-                            onClick={() => setMarginFilter(f.id)}
-                            className={`cursor-pointer rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] ${
-                              selected
-                                ? "bg-white text-slate-900 shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                            }`}
-                          >
-                            {f.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                    <span
-                      className={`rounded-sm px-2 py-1 text-xs font-semibold tabular-nums ring-1 ring-inset ${
-                        journalFilteredRealPnl > 0
-                          ? "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
-                          : journalFilteredRealPnl < 0
-                            ? "bg-red-50 text-red-700 ring-red-600/20"
-                            : "bg-slate-100 text-slate-700 ring-slate-500/20"
+                {(
+                  [
+                    {
+                      id: "overview",
+                      label: "Ringkasan",
+                      icon: LayoutDashboard,
+                    },
+                    {
+                      id: "trades",
+                      label: `Jurnal Trade (${initialTrades.length})`,
+                      icon: BookOpen,
+                    },
+                    {
+                      id: "calendar",
+                      label: "Kalender PnL",
+                      icon: CalendarDays,
+                    },
+                    {
+                      id: "target",
+                      label: "Atur Target ($)",
+                      icon: Settings2,
+                    },
+                    {
+                      id: "vouchers",
+                      label: "Voucher & Kas",
+                      icon: Ticket,
+                    },
+                    {
+                      id: "cex",
+                      label: `Sumber CEX (${initialAccounts.length})`,
+                      icon: Layers,
+                    },
+                  ] as const
+                ).map((sub) => {
+                  const SubIcon = sub.icon;
+                  const active = tradingSubTab === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setTradingSubTab(sub.id)}
+                      className={`cursor-pointer inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+                        active
+                          ? "bg-[#0F766E] text-white shadow-2xs"
+                          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                       }`}
                     >
-                      {journalTrades.length} trade:{" "}
-                      {fmtUsd(journalFilteredRealPnl)}
-                    </span>
-
-                    <label htmlFor="filter-symbol-search" className="sr-only">
-                      Cari simbol kontrak
-                    </label>
-                    <input
-                      id="filter-symbol-search"
-                      type="search"
-                      value={searchSymbol}
-                      onChange={(e) => setSearchSymbol(e.target.value)}
-                      placeholder="Cari kontrak (BTC, SOL...)"
-                      className="flex-1 sm:w-48 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("calendar")}
-                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-[#0F766E]/25 bg-[#F0FDFA] px-3 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-[#CCFBF1]/60 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                    >
-                      <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span>Kalender PnL</span>
+                      <SubIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>{sub.label}</span>
                     </button>
+                  );
+                })}
+              </div>
+
+              {/* Automatic Daily Dollar Target / Loss Reminder Banner (Trading Mode only) */}
+              <DailyRrReminderBanner
+                counters={disciplineCounters}
+                notifPermission={notifPermission}
+                onRequestNotifPermission={handleRequestNotifPermission}
+                onOpenDetail={
+                  disciplineCounters.dailyRrReminder.shouldAutoPopup
+                    ? () => setManualRrModalOpen(true)
+                    : undefined
+                }
+              />
+
+              {/* Expiring Voucher Semantic Alert */}
+              {analytics.expiringSoonVouchers.length > 0 ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-[#B45309]"
+                >
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                  />
+                  <div>
+                    <span className="font-semibold">
+                      Voucher Mendekati Kedaluwarsa:{" "}
+                    </span>
+                    {analytics.expiringSoonVouchers.map((v, i) => {
+                      const acc = accountMap.get(v.account_id);
+                      const rem = Math.max(
+                        0,
+                        Number(v.amount) - Number(v.used_amount)
+                      );
+                      return (
+                        <span key={v.id} className="tabular-nums">
+                          {i > 0 ? " • " : ""}
+                          {acc?.exchange_name} {v.title} (Sisa $
+                          {rem.toFixed(2)}, exp {v.expires_at?.slice(0, 10)})
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* First-Run 5 CEX Starter Banner (Only inside Mode Trading) */}
+              {initialAccounts.length === 0 ? (
+                <section className="wallet-card rounded-2xl border border-slate-200 bg-white p-6 sm:p-7">
+                  <div className="max-w-2xl">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[#0F766E]">
+                      Persiapan Mode Trading
+                    </p>
+                    <h2 className="mt-1 font-display text-lg font-semibold text-slate-900">
+                      Siap mulai trading? Aktifkan 5 sumber CEX sekaligus dalam
+                      1 klik
+                    </h2>
+                    <p className="mt-1.5 text-sm text-slate-600">
+                      Inisialisasi akun Bybit, Binance, Gate.io, WEEX, dan
+                      Bitget untuk mulai mencatat jurnal, voucher bonus, atau
+                      tempel Multi-Paste AI.
+                    </p>
+                    <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={seedingPresets}
+                        onClick={handleQuickStarter5Cex}
+                        className="cursor-pointer inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#115E59] disabled:opacity-50"
+                      >
+                        {seedingPresets ? (
+                          <Loader2
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 animate-spin"
+                          />
+                        ) : null}
+                        <span>
+                          Inisialisasi 5 CEX (Bybit, Binance, Gate.io, WEEX,
+                          Bitget)
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setCsvModalOpen(true)}
+                        className="cursor-pointer rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Multi-Paste / SS AI
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ) : null}
+
+              {/* SUB-VIEW 1: TRADING OVERVIEW */}
+              {tradingSubTab === "overview" ? (
+                <div className="space-y-6">
+                  <section
+                    aria-label="Ringkasan performa trading"
+                    className="wallet-hero-surface rounded-2xl p-5 sm:p-6 text-white"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-2.5 py-0.5 text-[11px] font-medium text-[#CCFBF1]">
+                            <TrendingUp
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                            />
+                            <span>Ringkasan Mode Trading</span>
+                          </span>
+                          <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-emerald-200">
+                            CoinGecko $1 = {formatIdr(market.usdToIdr)}
+                          </span>
+                        </div>
+
+                        <p className="pt-2 text-xs font-medium text-teal-100/85">
+                          Modal &amp; Ekuitas Trading CEX
+                        </p>
+                        <div className="flex flex-wrap items-baseline gap-3">
+                          <p className="font-display text-3xl sm:text-4xl font-bold tracking-tight tabular-nums text-white">
+                            {fmtUsd(analytics.totalRealEquity, false)}
+                          </p>
+                          <span className="text-sm font-medium tabular-nums text-teal-100/85">
+                            ≈{" "}
+                            {formatIdr(
+                              analytics.totalRealEquity * market.usdToIdr
+                            )}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPrimaryTab("pockets")}
+                          className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-[#08332E] hover:bg-teal-50"
+                        >
+                          <Target aria-hidden="true" className="h-3.5 w-3.5" />
+                          <span>Kantong Target</span>
+                          <ArrowRight
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                          />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openTradingSubTab("target")}
+                          className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-3.5 py-2 text-xs font-semibold text-white ring-1 ring-white/20 hover:bg-white/20"
+                        >
+                          <Settings2
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                          />
+                          <span>Atur Target ($)</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-5 grid grid-cols-2 gap-3 border-t border-white/15 pt-4 lg:grid-cols-4">
+                      <div className="rounded-xl bg-white/8 px-3.5 py-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] text-teal-100/80">
+                            Profit Trading (Uang Asli)
+                          </p>
+                          {sparklinePath ? (
+                            <svg
+                              viewBox="0 0 140 36"
+                              className="h-5 w-14 shrink-0 overflow-visible"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d={sparklinePath}
+                                fill="none"
+                                stroke={
+                                  analytics.totalRealNetPnl >= 0
+                                    ? "#6EE7B7"
+                                    : "#FCA5A5"
+                                }
+                                strokeWidth="2.5"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                          ) : null}
+                        </div>
+                        <p
+                          className={`mt-1 font-display text-xl font-bold tabular-nums ${
+                            analytics.totalRealNetPnl >= 0
+                              ? "text-emerald-200"
+                              : "text-rose-200"
+                          }`}
+                        >
+                          {fmtUsd(analytics.totalRealNetPnl)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
+                          Modal CEX {fmtUsd(analytics.totalRealEquity, false)}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setPrimaryTab("wallet")}
+                        className="cursor-pointer rounded-xl bg-white/8 px-3.5 py-3 text-left hover:bg-white/14"
+                      >
+                        <p className="text-[11px] text-teal-100/80">
+                          Aset Fiat &amp; Crypto Live →
+                        </p>
+                        <p className="mt-1 font-display text-xl font-bold tabular-nums text-white">
+                          {fmtUsd(totalPortfolioUsd, false)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75 truncate">
+                          {portfolioAssets.length} aset •{" "}
+                          {formatIdr(totalPortfolioUsd * market.usdToIdr)}
+                        </p>
+                      </button>
+
+                      <div className="rounded-xl bg-white/8 px-3.5 py-3">
+                        <p className="text-[11px] text-teal-100/80">
+                          Performa Strategi (Skill)
+                        </p>
+                        <p className="mt-1 font-display text-xl font-bold tabular-nums text-white">
+                          {analytics.skillWinRate}% Win
+                        </p>
+                        <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
+                          Raw {fmtUsd(analytics.totalRawNetPnl)} (
+                          {analytics.closedTrades} trade)
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-white/8 px-3.5 py-3">
+                        <p className="text-[11px] text-teal-100/80">
+                          Proteksi &amp; Cuan Voucher
+                        </p>
+                        <p className="mt-1 font-display text-xl font-bold tabular-nums text-amber-200">
+                          +{fmtUsd(analytics.totalLossSavedByVouchers, false)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] tabular-nums text-teal-100/75">
+                          Cair {fmtUsd(analytics.realProfitFromVouchers)} • Sisa{" "}
+                          {fmtUsd(analytics.activeVoucherRemaining, false)}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
+                  <TargetGuardrailStrip
+                    counters={disciplineCounters}
+                    usdToIdr={market.usdToIdr}
+                    onOpenRiskTab={() => openTradingSubTab("target")}
+                  />
+
+                  <section
+                    aria-label="Analisis tren dan kontribusi exchange"
+                    className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]"
+                  >
+                    <article className="wallet-card rounded-2xl border border-slate-200 bg-white">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+                        <div>
+                          <h2 className="font-display text-sm font-semibold text-slate-900">
+                            Kurva Pertumbuhan Dompet vs Strategi
+                          </h2>
+                          <p className="mt-0.5 text-xs text-slate-600">
+                            Selisih vertikal menunjukkan efektivitas proteksi
+                            bonus voucher terhadap modal asli
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={initialAccounts.length === 0}
+                          onClick={() => setVoucherModalOpen(true)}
+                          className="cursor-pointer rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          + Catat Voucher
+                        </button>
+                      </div>
+                      <div className="px-5 py-4">
+                        <EquityChart
+                          points={analytics.equityCurve}
+                          onEmptyAction={() => setCsvModalOpen(true)}
+                        />
+                      </div>
+                    </article>
+
+                    <article className="wallet-card rounded-2xl border border-slate-200 bg-white flex flex-col">
+                      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+                        <div>
+                          <h2 className="font-display text-sm font-semibold text-slate-900">
+                            Kontribusi per Sumber CEX
+                          </h2>
+                          <p className="mt-0.5 text-xs text-slate-600">
+                            Diurutkan berdasarkan Real Cash PnL
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openTradingSubTab("cex")}
+                          className="cursor-pointer text-xs font-medium text-[#0F766E] hover:underline"
+                        >
+                          Kelola API
+                        </button>
+                      </div>
+
+                      <div className="flex-1 px-5 py-4">
+                        {rankedAccounts.length === 0 ? (
+                          <p className="py-8 text-center text-xs text-slate-600">
+                            Belum ada sumber CEX terdaftar.
+                          </p>
+                        ) : (
+                          <ul role="list" className="space-y-3.5">
+                            {rankedAccounts.map((item) => {
+                              const accObj = accountMap.get(item.accountId);
+                              return (
+                                <li
+                                  key={item.accountId}
+                                  className="space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="inline-flex items-center gap-2 font-medium text-slate-800 truncate">
+                                      <span
+                                        className="h-2 w-2 rounded-full shrink-0"
+                                        style={{ backgroundColor: item.color }}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="truncate">
+                                        {item.accountLabel}
+                                      </span>
+                                      <span className="text-slate-500 tabular-nums">
+                                        ({item.tradeCount})
+                                      </span>
+                                    </span>
+
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span
+                                        className={`font-semibold tabular-nums ${
+                                          item.realNetPnl > 0
+                                            ? "text-emerald-700"
+                                            : item.realNetPnl < 0
+                                              ? "text-red-700"
+                                              : "text-slate-700"
+                                        }`}
+                                      >
+                                        {fmtUsd(item.realNetPnl)}
+                                      </span>
+                                      {item.hasApi && accObj ? (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            syncingAccountId === item.accountId
+                                          }
+                                          onClick={() => handleSyncApi(accObj)}
+                                          aria-label={`Sinkronisasi API ${item.accountLabel}`}
+                                          className="cursor-pointer rounded-sm p-1 text-slate-500 hover:bg-slate-100 hover:text-[#0F766E]"
+                                        >
+                                          <RefreshCw
+                                            aria-hidden="true"
+                                            className={`h-3 w-3 ${
+                                              syncingAccountId ===
+                                              item.accountId
+                                                ? "animate-spin"
+                                                : ""
+                                            }`}
+                                          />
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  </div>
+
+                                  <div className="relative h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                                    <div
+                                      className={`absolute inset-y-0 left-0 rounded-full ${
+                                        item.realNetPnl >= 0
+                                          ? "bg-[#0F766E]"
+                                          : "bg-red-600"
+                                      }`}
+                                      style={{ width: `${item.barPct}%` }}
+                                    />
+                                  </div>
+
+                                  {item.voucherSaved > 0 ? (
+                                    <p className="text-[11px] tabular-nums text-slate-600">
+                                      Raw: {fmtUsd(item.rawNetPnl)} • Shield
+                                      Voucher +
+                                      {fmtUsd(item.voucherSaved, false)}
+                                    </p>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    </article>
+                  </section>
+
+                  <section
+                    aria-label="Transaksi terbaru"
+                    className="wallet-card rounded-2xl border border-slate-200 bg-white overflow-hidden"
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+                      <div>
+                        <h2 className="font-display text-sm font-semibold text-slate-900">
+                          Transaksi Terakhir
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-600">
+                          Klik tag skema margin pada baris mana pun untuk
+                          menghitung ulang dampak uang asli secara instan
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => openTradingSubTab("calendar")}
+                          className="cursor-pointer inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#0F766E]"
+                        >
+                          <CalendarDays
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                          />
+                          <span>Kalender PnL</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openTradingSubTab("trades")}
+                          className="cursor-pointer text-xs font-medium text-[#0F766E] hover:underline"
+                        >
+                          Buka Semua ({sortedFilteredTrades.length}) →
+                        </button>
+                      </div>
+                    </div>
+
+                    {renderTradesTable(sortedFilteredTrades, 8)}
+                  </section>
+                </div>
+              ) : null}
+
+              {/* SUB-VIEW 2: KALENDER PNL + HABIT */}
+              {tradingSubTab === "calendar" ? (
+                <PnlCalendar
+                  trades={initialTrades}
+                  accounts={initialAccounts}
+                  selectedAccountId={selectedAccountId}
+                  dailyTargetUsd={disciplineCounters.dailyTargetUsd}
+                  dailyMaxLossUsd={disciplineCounters.dailyMaxLossUsd}
+                  usdToIdr={market.usdToIdr}
+                  habits={vault.habits}
+                  habitSessions={vault.habitSessions}
+                  defaultCalendarFocus="pnl"
+                  onQuickLogHabitDate={(habitId, dateKey, minutes) => {
+                    void handleLogManualSession(
+                      habitId,
+                      dateKey,
+                      minutes,
+                      `Dicatat dari kalender (${minutes}m)`
+                    );
+                  }}
+                  onDeleteHabitSession={(sessionId) => {
+                    void handleDeleteHabitSession(sessionId);
+                  }}
+                  onOpenTradeModal={
+                    initialAccounts.length > 0
+                      ? () => setTradeModalOpen(true)
+                      : undefined
+                  }
+                />
+              ) : null}
+
+              {/* SUB-VIEW 3: TARGET & POSITION SIZING WORKSPACE */}
+              {tradingSubTab === "target" ? (
+                <RiskTargetFullView
+                  key={JSON.stringify(initialPlan)}
+                  counters={disciplineCounters}
+                  initialPlan={initialPlan}
+                  onPlanSaved={(msg) => {
+                    setBannerMsg({ type: "ok", text: msg });
+                    refreshData();
+                  }}
+                />
+              ) : null}
+
+              {/* SUB-VIEW 4: FULL LEDGER TABLE */}
+              {tradingSubTab === "trades" ? (
+                <div className="space-y-6">
+                  <TargetGuardrailStrip
+                    counters={disciplineCounters}
+                    usdToIdr={market.usdToIdr}
+                    onOpenRiskTab={() => openTradingSubTab("target")}
+                  />
+
+                  <section
+                    aria-label="Buku besar transaksi lengkap"
+                    className="rounded-lg border border-slate-200 bg-white overflow-hidden"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div
+                          role="tablist"
+                          aria-label="Filter periode jurnal"
+                          className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5"
+                        >
+                          {(
+                            [
+                              { id: "all", label: "Semua" },
+                              { id: "today", label: "Hari Ini" },
+                              { id: "week", label: "Minggu Ini" },
+                              { id: "month", label: "Bulan Ini" },
+                            ] as const
+                          ).map((p) => {
+                            const selected = periodFilter === p.id;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={selected}
+                                onClick={() => setPeriodFilter(p.id)}
+                                className={`cursor-pointer rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                  selected
+                                    ? "bg-white text-slate-900 shadow-xs"
+                                    : "text-slate-600 hover:text-slate-900"
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div
+                          role="tablist"
+                          aria-label="Filter tipe margin"
+                          className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5"
+                        >
+                          {(
+                            [
+                              { id: "all", label: "Semua Margin" },
+                              { id: "real", label: "Uang Asli" },
+                              { id: "voucher", label: "Voucher / Bonus" },
+                            ] as const
+                          ).map((f) => {
+                            const selected = marginFilter === f.id;
+                            return (
+                              <button
+                                key={f.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={selected}
+                                onClick={() => setMarginFilter(f.id)}
+                                className={`cursor-pointer rounded-sm px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                  selected
+                                    ? "bg-white text-slate-900 shadow-xs"
+                                    : "text-slate-600 hover:text-slate-900"
+                                }`}
+                              >
+                                {f.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                        <span
+                          className={`rounded-sm px-2 py-1 text-xs font-semibold tabular-nums ring-1 ring-inset ${
+                            journalFilteredRealPnl > 0
+                              ? "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
+                              : journalFilteredRealPnl < 0
+                                ? "bg-red-50 text-red-700 ring-red-600/20"
+                                : "bg-slate-100 text-slate-700 ring-slate-500/20"
+                          }`}
+                        >
+                          {journalTrades.length} trade:{" "}
+                          {fmtUsd(journalFilteredRealPnl)}
+                        </span>
+
+                        <label
+                          htmlFor="filter-symbol-search"
+                          className="sr-only"
+                        >
+                          Cari simbol kontrak
+                        </label>
+                        <input
+                          id="filter-symbol-search"
+                          type="search"
+                          value={searchSymbol}
+                          onChange={(e) => setSearchSymbol(e.target.value)}
+                          placeholder="Cari kontrak (BTC, SOL...)"
+                          className="flex-1 sm:w-48 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => openTradingSubTab("calendar")}
+                          className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-[#0F766E]/25 bg-[#F0FDFA] px-3 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-[#CCFBF1]/60"
+                        >
+                          <CalendarDays
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                          />
+                          <span>Kalender PnL</span>
+                        </button>
                     <button
                       type="button"
                       disabled={journalTrades.length === 0}
@@ -2006,8 +2772,8 @@ export function JournalDashboard({
             </div>
           ) : null}
 
-          {/* VIEW 3: VOUCHER INVENTORY & REAL CASHFLOW LEDGER */}
-          {activeTab === "vouchers" ? (
+              {/* SUB-VIEW 5: VOUCHER INVENTORY & REAL CASHFLOW LEDGER */}
+              {tradingSubTab === "vouchers" ? (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.8fr_1.2fr]">
               {/* Left: Voucher Inventory Table/List */}
               <section
@@ -2271,234 +3037,234 @@ export function JournalDashboard({
             </div>
           ) : null}
 
-          {/* VIEW 4: CEX ACCOUNTS & READ-ONLY API SYNC TABLE */}
-          {activeTab === "cex" ? (
-            <div className="space-y-4">
-              <section className="rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-slate-900">
-                    Daftar Sumber CEX &amp; Koneksi Read-Only API
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-600">
-                    Mendukung sinkronisasi CCXT (Bybit, Binance, Gate.io,
-                    Bitget, MEXC, OKX, BingX) dan konektor khusus WEEX Contract
-                    V2
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingAccount(null);
-                    setAccountModalOpen(true);
-                  }}
-                  className="cursor-pointer rounded-md bg-[#0F766E] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#115E59] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
-                >
-                  + Tambah Sumber CEX
-                </button>
-              </section>
+              {/* SUB-VIEW 6: CEX ACCOUNTS & READ-ONLY API SYNC TABLE */}
+              {tradingSubTab === "cex" ? (
+                <div className="space-y-4">
+                  <section className="rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h2 className="font-display text-sm font-semibold text-slate-900">
+                        Daftar Sumber CEX &amp; Koneksi Read-Only API
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        Mendukung sinkronisasi CCXT (Bybit, Binance, Gate.io,
+                        Bitget, MEXC, OKX, BingX) dan konektor khusus WEEX
+                        Contract V2
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingAccount(null);
+                        setAccountModalOpen(true);
+                      }}
+                      className="cursor-pointer rounded-md bg-[#0F766E] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#115E59]"
+                    >
+                      + Tambah Sumber CEX
+                    </button>
+                  </section>
 
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <label
-                  htmlFor="cex-sync-pairs"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Daftar Kontrak Prioritas saat Sync API (digunakan oleh CEX
-                  seperti Binance USD-M yang mewajibkan parameter pair):
-                </label>
-                <input
-                  id="cex-sync-pairs"
-                  type="text"
-                  value={syncSymbolsHint}
-                  onChange={(e) => setSyncSymbolsHint(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                />
-              </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-4">
+                    <label
+                      htmlFor="cex-sync-pairs"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Daftar Kontrak Prioritas saat Sync API (digunakan oleh CEX
+                      seperti Binance USD-M yang mewajibkan parameter pair):
+                    </label>
+                    <input
+                      id="cex-sync-pairs"
+                      type="text"
+                      value={syncSymbolsHint}
+                      onChange={(e) => setSyncSymbolsHint(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                    />
+                  </div>
 
-              <div
-                className="overflow-x-auto rounded-lg border border-slate-200 bg-white"
-                role="region"
-                aria-label="Tabel sumber akun CEX"
-                tabIndex={0}
-              >
-                <table className="min-w-full divide-y divide-slate-200 text-sm">
-                  <thead className="bg-slate-50">
-                    <tr>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
-                      >
-                        Label Akun
-                      </th>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
-                      >
-                        Exchange
-                      </th>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
-                      >
-                        Default Margin
-                      </th>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
-                      >
-                        Status API Read-Only
-                      </th>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wide text-slate-600"
-                      >
-                        Aksi
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {initialAccounts.map((acc) => {
-                      const isSyncing = syncingAccountId === acc.id;
-                      const meta =
-                        MARGIN_SOURCE_META[acc.default_margin_source] ??
-                        MARGIN_SOURCE_META.real;
-
-                      return (
-                        <tr
-                          key={acc.id}
-                          className="hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none"
-                        >
-                          <td className="px-4 py-3 whitespace-nowrap font-medium text-slate-900">
-                            <span className="inline-flex items-center gap-2">
-                              <span
-                                className="h-2.5 w-2.5 rounded-full"
-                                style={{ backgroundColor: acc.color }}
-                                aria-hidden="true"
-                              />
-                              <span>{acc.account_label}</span>
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap text-xs text-slate-600">
-                            {acc.exchange_name}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium ${meta.badgeClass}`}
-                            >
-                              {meta.shortLabel}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap text-xs">
-                            {acc.api_key_hint ? (
-                              <div>
-                                <span className="font-mono font-medium text-emerald-700">
-                                  Terhubung ({acc.api_key_hint})
-                                </span>
-                                {acc.last_synced_at ? (
-                                  <p className="text-[11px] tabular-nums text-slate-500">
-                                    Sync:{" "}
-                                    {new Date(
-                                      acc.last_synced_at
-                                    ).toLocaleString("id-ID")}
-                                  </p>
-                                ) : null}
-                              </div>
-                            ) : (
-                              <span className="text-slate-500">
-                                Mode Multi-Paste / Manual
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap text-right">
-                            <div className="inline-flex items-center gap-1.5">
-                              {acc.api_key_hint ? (
-                                <button
-                                  type="button"
-                                  disabled={isSyncing}
-                                  onClick={() => handleSyncApi(acc)}
-                                  className="cursor-pointer inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                                >
-                                  <RefreshCw
-                                    aria-hidden="true"
-                                    className={`h-3 w-3 ${
-                                      isSyncing
-                                        ? "animate-spin motion-reduce:animate-none"
-                                        : ""
-                                    }`}
-                                  />
-                                  <span>
-                                    {isSyncing ? "Syncing..." : "Sync 30H"}
-                                  </span>
-                                </button>
-                              ) : null}
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingAccount(acc);
-                                  setAccountModalOpen(true);
-                                }}
-                                aria-label={`Pengaturan akun ${acc.account_label}`}
-                                className="cursor-pointer rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-                              >
-                                <Settings2
-                                  aria-hidden="true"
-                                  className="h-4 w-4"
-                                />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteAccount(acc.id)}
-                                aria-label={`Hapus akun ${acc.account_label}`}
-                                className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
-                              >
-                                <Trash2
-                                  aria-hidden="true"
-                                  className="h-4 w-4"
-                                />
-                              </button>
-                            </div>
-                          </td>
+                  <div
+                    className="overflow-x-auto rounded-lg border border-slate-200 bg-white"
+                    role="region"
+                    aria-label="Tabel sumber akun CEX"
+                    tabIndex={0}
+                  >
+                    <table className="min-w-full divide-y divide-slate-200 text-sm">
+                      <thead className="bg-slate-50">
+                        <tr>
+                          <th
+                            scope="col"
+                            className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
+                          >
+                            Label Akun
+                          </th>
+                          <th
+                            scope="col"
+                            className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
+                          >
+                            Exchange
+                          </th>
+                          <th
+                            scope="col"
+                            className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
+                          >
+                            Default Margin
+                          </th>
+                          <th
+                            scope="col"
+                            className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-600"
+                          >
+                            Status API Read-Only
+                          </th>
+                          <th
+                            scope="col"
+                            className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wide text-slate-600"
+                          >
+                            Aksi
+                          </th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {initialAccounts.map((acc) => {
+                          const isSyncing = syncingAccountId === acc.id;
+                          const meta =
+                            MARGIN_SOURCE_META[acc.default_margin_source] ??
+                            MARGIN_SOURCE_META.real;
+
+                          return (
+                            <tr
+                              key={acc.id}
+                              className="hover:bg-slate-50 transition-colors"
+                            >
+                              <td className="px-4 py-3 whitespace-nowrap font-medium text-slate-900">
+                                <span className="inline-flex items-center gap-2">
+                                  <span
+                                    className="h-2.5 w-2.5 rounded-full"
+                                    style={{ backgroundColor: acc.color }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{acc.account_label}</span>
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap text-xs text-slate-600">
+                                {acc.exchange_name}
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium ${meta.badgeClass}`}
+                                >
+                                  {meta.shortLabel}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap text-xs">
+                                {acc.api_key_hint ? (
+                                  <div>
+                                    <span className="font-mono font-medium text-emerald-700">
+                                      Terhubung ({acc.api_key_hint})
+                                    </span>
+                                    {acc.last_synced_at ? (
+                                      <p className="text-[11px] tabular-nums text-slate-500">
+                                        Sync:{" "}
+                                        {new Date(
+                                          acc.last_synced_at
+                                        ).toLocaleString("id-ID")}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-500">
+                                    Mode Multi-Paste / Manual
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {acc.api_key_hint ? (
+                                    <button
+                                      type="button"
+                                      disabled={isSyncing}
+                                      onClick={() => handleSyncApi(acc)}
+                                      className="cursor-pointer inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                    >
+                                      <RefreshCw
+                                        aria-hidden="true"
+                                        className={`h-3 w-3 ${
+                                          isSyncing ? "animate-spin" : ""
+                                        }`}
+                                      />
+                                      <span>
+                                        {isSyncing ? "Syncing..." : "Sync 30H"}
+                                      </span>
+                                    </button>
+                                  ) : null}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingAccount(acc);
+                                      setAccountModalOpen(true);
+                                    }}
+                                    aria-label={`Pengaturan akun ${acc.account_label}`}
+                                    className="cursor-pointer rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                                  >
+                                    <Settings2
+                                      aria-hidden="true"
+                                      className="h-4 w-4"
+                                    />
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteAccount(acc.id)}
+                                    aria-label={`Hapus akun ${acc.account_label}`}
+                                    className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                                  >
+                                    <Trash2
+                                      aria-hidden="true"
+                                      className="h-4 w-4"
+                                    />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
           <footer className="border-t border-slate-200 pt-4 pb-6 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <span>TradxxJ • Dompet Target &amp; Live Portfolio</span>
+            <span>TradxxJ • Kantong Target, Habit &amp; Portfolio</span>
             <span className="tabular-nums">
-              {portfolioAssets.length} aset live • {initialAccounts.length}{" "}
-              sumber CEX • {initialTrades.length} transaksi
+              {vault.pockets.length} kantong • {vault.habits.length} rutinitas •{" "}
+              {portfolioAssets.length} aset live
             </span>
           </footer>
         </div>
       </main>
 
-      {/* Mobile Sticky Bottom Fintech Wallet Navigation Bar */}
+      {/* Mobile Sticky Bottom Simple 4-Tab Navigation Bar */}
       <nav
         aria-label="Navigasi bawah mobile"
-        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-slate-200 bg-white px-1 py-1.5 md:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-slate-200 bg-white px-1 py-1.5 md:hidden"
       >
         {(
           [
-            { id: "overview", label: "Dompet", icon: LayoutDashboard },
+            { id: "pockets", label: "Kantong", icon: Target },
+            { id: "habits", label: "Habit", icon: Music },
             { id: "wallet", label: "Kas & Aset", icon: Wallet },
-            { id: "calendar", label: "Kalender", icon: CalendarDays },
-            { id: "trades", label: "Jurnal", icon: BookOpen },
+            { id: "trading", label: "Trading", icon: TrendingUp },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
-          const active = activeTab === item.id;
+          const active = primaryTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-semibold transition-colors duration-150 motion-reduce:transition-none ${
+              onClick={() => setPrimaryTab(item.id)}
+              className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-semibold transition-colors ${
                 active
                   ? "text-[#0F766E]"
                   : "text-slate-500 hover:text-slate-900"
@@ -2509,15 +3275,6 @@ export function JournalDashboard({
             </button>
           );
         })}
-
-        <button
-          type="button"
-          onClick={() => setMobileNavOpen(true)}
-          className="cursor-pointer flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-semibold text-slate-500 hover:text-slate-900"
-        >
-          <Menu aria-hidden="true" className="h-4 w-4" />
-          <span>Menu</span>
-        </button>
       </nav>
 
       {/* Native <dialog> Modals */}
@@ -2583,7 +3340,7 @@ export function JournalDashboard({
           notifPermission={notifPermission}
           onRequestNotifPermission={handleRequestNotifPermission}
           onAcknowledge={handleAcknowledgeRrReminder}
-          onOpenTargetSettings={() => setActiveTab("target")}
+          onOpenTargetSettings={() => openTradingSubTab("target")}
         />
       ) : null}
     </div>
