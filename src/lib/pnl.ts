@@ -445,7 +445,11 @@ export function computeDashboardAnalytics(params: {
 
     const initialReal = Number(acc.real_balance_initial) || 0;
     const cfDelta = cashflowDeltaByAccount.get(acc.id) ?? 0;
-    const currentRealEquity = round4(initialReal + cfDelta + accRealPnl);
+    const basePrincipal = Math.max(0, initialReal + cfDelta);
+    // Non-compounding mode: positive PnL is harvested into Goal Pockets, never rolled into base trading capital
+    const currentRealEquity = round4(
+      accRealPnl < 0 ? Math.max(0, basePrincipal + accRealPnl) : basePrincipal
+    );
     totalRealEquity += currentRealEquity;
 
     const initialVoucher = Number(acc.voucher_balance_initial) || 0;

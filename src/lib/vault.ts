@@ -6,6 +6,7 @@ import type {
   HabitSession,
   PersonalVaultState,
   PocketIconKey,
+  Trade,
 } from "./types";
 
 export const VAULT_EXCHANGE_SENTINEL = "__vault_state__";
@@ -40,6 +41,7 @@ export function createDefaultVaultState(): PersonalVaultState {
   return {
     pockets: [],
     activePocketId: null,
+    tradePocketMap: {},
     habits: createDefaultHabits(),
     habitSessions: [],
   };
@@ -114,6 +116,20 @@ export function parseVaultState(rawJson: string | null | undefined): PersonalVau
           })
       : [];
 
+    const validPocketIds = new Set(pockets.map((p) => p.id));
+    const tradePocketMap: Record<string, string> = {};
+    if (parsed.tradePocketMap && typeof parsed.tradePocketMap === "object") {
+      const entries = Object.entries(
+        parsed.tradePocketMap as Record<string, unknown>
+      ).slice(0, 3000);
+      for (const [tradeId, pocketId] of entries) {
+        const pid = String(pocketId ?? "");
+        if (tradeId && validPocketIds.has(pid)) {
+          tradePocketMap[tradeId] = pid;
+        }
+      }
+    }
+
     const habitsRaw = Array.isArray(parsed.habits) ? parsed.habits : null;
     const habits: HabitDefinition[] =
       habitsRaw && habitsRaw.length > 0
@@ -166,12 +182,99 @@ export function parseVaultState(rawJson: string | null | undefined): PersonalVau
     return {
       pockets,
       activePocketId,
+      tradePocketMap,
       habits,
       habitSessions,
     };
   } catch {
     return createDefaultVaultState();
   }
+}
+
+export interface ComputedPocketBalance {
+  pocket: GoalPocket;
+  tradingPnlUsd: number;
+  manualSavedUsd: number;
+  totalCollectedUsd: number;
+  rawNetCollectedUsd: number;
+  progressPct: number;
+  remainingUsd: number;
+  surplusUsd: number;
+  tradeCount: number;
+  assignedTrades: Trade[];
+}
+
+export function computePocketBalances(
+  vault: PersonalVaultState,
+  trades: Trade[]
+): {
+  byPocketId: Record<string, ComputedPocketBalance>;
+  list: ComputedPocketBalance[];
+  resolvedTradePocketIdMap: Record<string, string>;
+} {
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const fallbackActiveId =
+    (vault.activePocketId &&
+    vault.pockets.some((p) => p.id === vault.activePocketId)
+      ? vault.activePocketId
+      : vault.pockets[0]?.id) ?? null;
+
+  const validPocketIds = new Set(vault.pockets.map((p) => p.id));
+  const tradesByPocket = new Map<string, Trade[]>();
+  const resolvedTradePocketIdMap: Record<string, string> = {};
+
+  const closedSorted = trades
+    .filter((t) => t.status === "closed")
+    .sort(
+      (a, b) =>
+        new Date(b.closed_at || b.opened_at).getTime() -
+        new Date(a.closed_at || a.opened_at).getTime()
+    );
+
+  for (const tr of closedSorted) {
+    const mapped = vault.tradePocketMap?.[tr.id];
+    const targetPid =
+      mapped && validPocketIds.has(mapped) ? mapped : fallbackActiveId;
+    if (!targetPid) continue;
+    resolvedTradePocketIdMap[tr.id] = targetPid;
+    const arr = tradesByPocket.get(targetPid) ?? [];
+    arr.push(tr);
+    tradesByPocket.set(targetPid, arr);
+  }
+
+  const byPocketId: Record<string, ComputedPocketBalance> = {};
+  const list: ComputedPocketBalance[] = vault.pockets.map((pocket) => {
+    const assignedTrades = tradesByPocket.get(pocket.id) ?? [];
+    const tradingPnlUsd = round2(
+      assignedTrades.reduce((sum, t) => sum + (Number(t.real_net_pnl) || 0), 0)
+    );
+    const manualSavedUsd = round2(pocket.savedUsd);
+    const rawNetCollectedUsd = round2(tradingPnlUsd + manualSavedUsd);
+    const totalCollectedUsd = Math.max(0, rawNetCollectedUsd);
+    const progressPct = Math.min(
+      100,
+      Math.round((totalCollectedUsd / Math.max(1, pocket.targetUsd)) * 100)
+    );
+    const remainingUsd = Math.max(0, round2(pocket.targetUsd - totalCollectedUsd));
+    const surplusUsd = Math.max(0, round2(totalCollectedUsd - pocket.targetUsd));
+
+    const item: ComputedPocketBalance = {
+      pocket,
+      tradingPnlUsd,
+      manualSavedUsd,
+      totalCollectedUsd,
+      rawNetCollectedUsd,
+      progressPct,
+      remainingUsd,
+      surplusUsd,
+      tradeCount: assignedTrades.length,
+      assignedTrades,
+    };
+    byPocketId[pocket.id] = item;
+    return item;
+  });
+
+  return { byPocketId, list, resolvedTradePocketIdMap };
 }
 
 export function serializeVaultState(state: PersonalVaultState): string {

@@ -361,6 +361,7 @@ export interface HabitSession {
 export interface PersonalVaultState {
   pockets: GoalPocket[];
   activePocketId: string | null;
+  tradePocketMap?: Record<string, string>;
   habits: HabitDefinition[];
   habitSessions: HabitSession[];
 }

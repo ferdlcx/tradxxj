@@ -2,23 +2,33 @@
 
 import { useMemo, useState } from "react";
 import { formatIdr } from "@/lib/coingecko";
-import { computeHabitStreak, makeVaultId, toLocalDateKey } from "@/lib/vault";
+import {
+  computeHabitStreak,
+  computePocketBalances,
+  makeVaultId,
+  toLocalDateKey,
+} from "@/lib/vault";
 import type {
   GoalPocket,
   GoalPocketEntry,
   HabitIconKey,
   PersonalVaultState,
   PocketIconKey,
+  Trade,
 } from "@/lib/types";
 import {
   ArrowRight,
+  BookOpen,
   CheckCircle2,
+  Clock,
   Cpu,
   Drum,
   Dumbbell,
+  FileSpreadsheet,
   Flame,
   Guitar,
   Laptop,
+  Lock,
   Music,
   Pencil,
   Play,
@@ -27,9 +37,8 @@ import {
   Sparkles,
   Target,
   Trash2,
+  TrendingUp,
   Wallet,
-  BookOpen,
-  Clock,
   X,
 } from "lucide-react";
 
@@ -42,12 +51,18 @@ interface ActiveTimerSummary {
 
 interface GoalPocketsWorkspaceProps {
   vault: PersonalVaultState;
+  trades: Trade[];
+  flatTradingCapitalUsd: number;
+  totalRealTradingPnlUsd: number;
   usdToIdr: number;
   totalAssetsUsd: number;
+  canRecordTrade: boolean;
   activeTimerSummary?: ActiveTimerSummary | null;
   onSaveVault: (next: PersonalVaultState) => Promise<void>;
   onStartHabitQuick: (habitId: string) => void;
-  onOpenTab: (tab: "habits" | "wallet" | "trading") => void;
+  onOpenPrimaryTab: (tab: "habits" | "wallet") => void;
+  onOpenTradeModal: () => void;
+  onOpenCsvModal: () => void;
   onBannerMsg: (type: "ok" | "err", text: string) => void;
 }
 
@@ -78,7 +93,7 @@ const STARTER_TEMPLATES: Array<{
     targetDays: 30,
     icon: "cpu",
     color: "#0F766E",
-    notes: "Upgrade RAM PC / Laptop",
+    notes: "Target panen profit trading buat upgrade RAM",
   },
   {
     name: "Gear Gitar & Drum",
@@ -94,7 +109,7 @@ const STARTER_TEMPLATES: Array<{
     targetDays: 60,
     icon: "shield",
     color: "#0284C7",
-    notes: "Simpanan aman sebelum mulai trading",
+    notes: "Kantong panen profit tanpa gulung modal",
   },
 ];
 
@@ -156,12 +171,18 @@ export function HabitIconBadge({
 
 export function GoalPocketsWorkspace({
   vault,
+  trades,
+  flatTradingCapitalUsd,
+  totalRealTradingPnlUsd,
   usdToIdr,
   totalAssetsUsd,
+  canRecordTrade,
   activeTimerSummary,
   onSaveVault,
   onStartHabitQuick,
-  onOpenTab,
+  onOpenPrimaryTab,
+  onOpenTradeModal,
+  onOpenCsvModal,
   onBannerMsg,
 }: GoalPocketsWorkspaceProps) {
   const safeUsdToIdr = usdToIdr > 0 ? usdToIdr : 16250;
@@ -177,11 +198,17 @@ export function GoalPocketsWorkspace({
   const [pocketNotes, setPocketNotes] = useState("");
   const [savingVault, setSavingVault] = useState(false);
 
-  // Active Pocket Deposit / Withdraw State
+  // Manual Adjustment / Extra Top-Up into Active Pocket
   const [entryMode, setEntryMode] = useState<"add" | "withdraw">("add");
   const [entryCurrency, setEntryCurrency] = useState<"USD" | "IDR">("USD");
   const [entryAmount, setEntryAmount] = useState("");
   const [entryNote, setEntryNote] = useState("");
+
+  // Compute unified pocket balances (Closed Trade Real PnL + Manual Entries)
+  const pocketBalances = useMemo(
+    () => computePocketBalances(vault, trades),
+    [vault, trades]
+  );
 
   const activePocket = useMemo(() => {
     if (vault.pockets.length === 0) return null;
@@ -191,14 +218,24 @@ export function GoalPocketsWorkspace({
     );
   }, [vault.pockets, vault.activePocketId]);
 
+  const activeBalance = activePocket
+    ? pocketBalances.byPocketId[activePocket.id] ?? null
+    : null;
+
   const pocketsSummary = useMemo(() => {
-    const totalSavedUsd = vault.pockets.reduce((acc, p) => acc + p.savedUsd, 0);
-    const totalTargetUsd = vault.pockets.reduce((acc, p) => acc + p.targetUsd, 0);
-    const completedCount = vault.pockets.filter(
-      (p) => p.savedUsd >= p.targetUsd
+    const totalCollectedUsd = pocketBalances.list.reduce(
+      (acc, b) => acc + b.totalCollectedUsd,
+      0
+    );
+    const totalTargetUsd = pocketBalances.list.reduce(
+      (acc, b) => acc + b.pocket.targetUsd,
+      0
+    );
+    const completedCount = pocketBalances.list.filter(
+      (b) => b.totalCollectedUsd >= b.pocket.targetUsd
     ).length;
-    return { totalSavedUsd, totalTargetUsd, completedCount };
-  }, [vault.pockets]);
+    return { totalCollectedUsd, totalTargetUsd, completedCount };
+  }, [pocketBalances.list]);
 
   const todayKey = useMemo(() => toLocalDateKey(new Date()), []);
 
@@ -216,7 +253,6 @@ export function GoalPocketsWorkspace({
       const isDone = todaySec >= h.targetMinutes * 60;
       return {
         habit: h,
-        todaySec,
         todayMin,
         pct,
         streak,
@@ -247,12 +283,40 @@ export function GoalPocketsWorkspace({
     setFormOpen(true);
   }
 
+  /**
+   * Locks all currently unmapped closed trades to the current active pocket
+   * before switching activePocketId to a new pocket, so previous trades stay
+   * credited to the pocket that was active when they were earned.
+   */
+  function buildLockedTradePocketMap(
+    currentVault: PersonalVaultState
+  ): Record<string, string> {
+    const nextMap: Record<string, string> = {
+      ...(currentVault.tradePocketMap ?? {}),
+    };
+    const prevActiveId =
+      currentVault.activePocketId ?? currentVault.pockets[0]?.id ?? null;
+    if (!prevActiveId) return nextMap;
+
+    for (const tr of trades) {
+      if (tr.status !== "closed") continue;
+      if (!nextMap[tr.id]) {
+        nextMap[tr.id] = prevActiveId;
+      }
+    }
+    return nextMap;
+  }
+
   async function handleQuickCreateTemplate(
     tpl: (typeof STARTER_TEMPLATES)[number]
   ) {
     setSavingVault(true);
     try {
       const now = new Date().toISOString();
+      const lockedMap =
+        vault.pockets.length > 0
+          ? buildLockedTradePocketMap(vault)
+          : { ...(vault.tradePocketMap ?? {}) };
       const newPocket: GoalPocket = {
         id: makeVaultId("p"),
         name: tpl.name,
@@ -270,11 +334,12 @@ export function GoalPocketsWorkspace({
         ...vault,
         pockets: [...vault.pockets, newPocket],
         activePocketId: newPocket.id,
+        tradePocketMap: lockedMap,
       };
       await onSaveVault(next);
       onBannerMsg(
         "ok",
-        `Kantong "${tpl.name}" (${fmtUsd(tpl.targetUsd)}) dibuat & dipilih jadi Fokus Hari Ini!`
+        `Kantong "${tpl.name}" (${fmtUsd(tpl.targetUsd)}) aktif! Profit trading berikutnya otomatis masuk ke kantong ini (tanpa compounding modal).`
       );
     } catch (err) {
       onBannerMsg(
@@ -343,6 +408,10 @@ export function GoalPocketsWorkspace({
         });
         onBannerMsg("ok", `Kantong "${cleanName}" diperbarui.`);
       } else {
+        const lockedMap =
+          vault.pockets.length > 0
+            ? buildLockedTradePocketMap(vault)
+            : { ...(vault.tradePocketMap ?? {}) };
         const created: GoalPocket = {
           id: makeVaultId("p"),
           name: cleanName,
@@ -360,10 +429,11 @@ export function GoalPocketsWorkspace({
           ...vault,
           pockets: [...vault.pockets, created],
           activePocketId: created.id,
+          tradePocketMap: lockedMap,
         });
         onBannerMsg(
           "ok",
-          `Kantong "${cleanName}" (${fmtUsd(targetUsd)}) siap & jadi Fokus Hari Ini!`
+          `Kantong "${cleanName}" (${fmtUsd(targetUsd)}) jadi Fokus Hari Ini — profit trade otomatis masuk ke sini!`
         );
       }
       setFormOpen(false);
@@ -379,16 +449,21 @@ export function GoalPocketsWorkspace({
   }
 
   async function handleSelectFocusPocket(pocketId: string) {
-    if (vault.activePocketId === pocketId) return;
+    if (activePocket?.id === pocketId) return;
     const target = vault.pockets.find((p) => p.id === pocketId);
     setSavingVault(true);
     try {
+      const lockedMap = buildLockedTradePocketMap(vault);
       await onSaveVault({
         ...vault,
         activePocketId: pocketId,
+        tradePocketMap: lockedMap,
       });
       if (target) {
-        onBannerMsg("ok", `Fokus Hari Ini diganti ke "${target.name}"!`);
+        onBannerMsg(
+          "ok",
+          `Fokus Hari Ini diganti ke "${target.name}" — profit trade berikutnya otomatis mengisi kantong ini!`
+        );
       }
     } catch (err) {
       onBannerMsg(
@@ -403,7 +478,7 @@ export function GoalPocketsWorkspace({
   async function handleDeletePocket(pocket: GoalPocket) {
     if (
       !window.confirm(
-        `Hapus kantong "${pocket.name}" beserta riwayat tabungannya?`
+        `Hapus kantong "${pocket.name}"? (Histori transaksi trade kamu tetap aman)`
       )
     ) {
       return;
@@ -415,10 +490,19 @@ export function GoalPocketsWorkspace({
         vault.activePocketId === pocket.id
           ? remaining[0]?.id ?? null
           : vault.activePocketId;
+      const cleanedMap: Record<string, string> = {};
+      for (const [tid, pid] of Object.entries(vault.tradePocketMap ?? {})) {
+        if (pid !== pocket.id) {
+          cleanedMap[tid] = pid;
+        } else if (nextActiveId) {
+          cleanedMap[tid] = nextActiveId;
+        }
+      }
       await onSaveVault({
         ...vault,
         pockets: remaining,
         activePocketId: nextActiveId,
+        tradePocketMap: cleanedMap,
       });
       onBannerMsg("ok", `Kantong "${pocket.name}" dihapus.`);
     } catch (err) {
@@ -452,10 +536,8 @@ export function GoalPocketsWorkspace({
     }
 
     const signedUsd = entryMode === "add" ? deltaAbsUsd : -deltaAbsUsd;
-    const nextSaved = Math.max(
-      0,
-      Math.round((activePocket.savedUsd + signedUsd) * 100) / 100
-    );
+    const nextManualSaved =
+      Math.round((activePocket.savedUsd + signedUsd) * 100) / 100;
 
     const now = new Date().toISOString();
     const newEntry: GoalPocketEntry = {
@@ -463,7 +545,9 @@ export function GoalPocketsWorkspace({
       amountUsd: signedUsd,
       note:
         entryNote.trim() ||
-        (entryMode === "add" ? "Setor ke kantong" : "Tarik dari kantong"),
+        (entryMode === "add"
+          ? "Tambahan manual ke kantong"
+          : "Tarik / koreksi kantong"),
       createdAt: now,
     };
 
@@ -473,7 +557,7 @@ export function GoalPocketsWorkspace({
         p.id === activePocket.id
           ? {
               ...p,
-              savedUsd: nextSaved,
+              savedUsd: nextManualSaved,
               entries: [newEntry, ...p.entries].slice(0, 120),
               updatedAt: now,
             }
@@ -488,8 +572,8 @@ export function GoalPocketsWorkspace({
       onBannerMsg(
         "ok",
         entryMode === "add"
-          ? `+${fmtUsd(deltaAbsUsd)} berhasil masuk ke kantong "${activePocket.name}"!`
-          : `${fmtUsd(deltaAbsUsd)} ditarik dari kantong "${activePocket.name}".`
+          ? `+${fmtUsd(deltaAbsUsd)} ditambahkan ke kantong "${activePocket.name}"!`
+          : `${fmtUsd(deltaAbsUsd)} dikurangi dari kantong "${activePocket.name}".`
       );
     } catch (err) {
       onBannerMsg(
@@ -506,12 +590,8 @@ export function GoalPocketsWorkspace({
     if (!targetEntry) return;
 
     const nextEntries = pocket.entries.filter((e) => e.id !== entryId);
-    const recalculatedSaved = Math.max(
-      0,
-      Math.round(
-        (pocket.savedUsd - targetEntry.amountUsd) * 100
-      ) / 100
-    );
+    const recalculatedSaved =
+      Math.round((pocket.savedUsd - targetEntry.amountUsd) * 100) / 100;
 
     setSavingVault(true);
     try {
@@ -539,27 +619,43 @@ export function GoalPocketsWorkspace({
     }
   }
 
-  const activeProgressPct = activePocket
-    ? Math.min(
-        100,
-        Math.round(
-          (activePocket.savedUsd / Math.max(1, activePocket.targetUsd)) * 100
-        )
-      )
-    : 0;
-  const activeRemainingUsd = activePocket
-    ? Math.max(
-        0,
-        Math.round((activePocket.targetUsd - activePocket.savedUsd) * 100) / 100
-      )
-    : 0;
+  // Combined recent feed for active pocket (Assigned Closed Trades + Manual Entries)
+  const activeCombinedFeed = useMemo(() => {
+    if (!activePocket || !activeBalance) return [];
+    const tradeItems = activeBalance.assignedTrades.slice(0, 8).map((tr) => ({
+      id: `tr-${tr.id}`,
+      kind: "trade" as const,
+      label: `${tr.symbol} ${tr.side.toUpperCase()} ${Number(tr.leverage)}x`,
+      amountUsd: Number(tr.real_net_pnl) || 0,
+      ts: tr.closed_at || tr.opened_at,
+      rawEntryId: null as string | null,
+    }));
+    const manualItems = activePocket.entries.slice(0, 8).map((ent) => ({
+      id: `mn-${ent.id}`,
+      kind: "manual" as const,
+      label: ent.note,
+      amountUsd: ent.amountUsd,
+      ts: ent.createdAt,
+      rawEntryId: ent.id,
+    }));
+    return [...tradeItems, ...manualItems]
+      .sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime())
+      .slice(0, 6);
+  }, [activePocket, activeBalance]);
+
+  const activeProgressPct = activeBalance?.progressPct ?? 0;
+  const activeCollectedUsd = activeBalance?.totalCollectedUsd ?? 0;
+  const activeRemainingUsd = activeBalance?.remainingUsd ?? 0;
+  const activeTradingPnlUsd = activeBalance?.tradingPnlUsd ?? 0;
+  const activeManualUsd = activeBalance?.manualSavedUsd ?? 0;
+  const activeTradeCount = activeBalance?.tradeCount ?? 0;
+
   const activePaceDays = activePocket?.targetDays ?? 30;
   const activeDailySaveUsd =
     activeRemainingUsd > 0
       ? Math.round((activeRemainingUsd / Math.max(1, activePaceDays)) * 100) /
         100
       : 0;
-  const activeWeeklySaveUsd = Math.round(activeDailySaveUsd * 7 * 100) / 100;
 
   // SVG Ring calculation
   const ringRadius = 42;
@@ -569,7 +665,38 @@ export function GoalPocketsWorkspace({
 
   return (
     <div className="space-y-6">
-      {/* SECTION 1: EMPTY STATE OR HERO ACTIVE FOCUS POCKET */}
+      {/* NON-COMPOUNDING SYSTEM STATUS BAR (MODAL TETAP vs PROFIT PANEN KE KANTONG) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#0F766E]/20 bg-[#F0FDFA] px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-slate-800">
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#0F766E] px-2.5 py-0.5 text-[11px] font-bold text-white">
+            <Lock aria-hidden="true" className="h-3 w-3" />
+            <span>Mode Non-Compounding (Tidak Gulung Modal)</span>
+          </span>
+          <span className="tabular-nums text-slate-700">
+            Modal Kerja Tetap:{" "}
+            <strong className="text-slate-950">
+              {fmtUsd(flatTradingCapitalUsd)}
+            </strong>{" "}
+            • Total Profit Trading (Panen ke Kantong):{" "}
+            <strong
+              className={
+                totalRealTradingPnlUsd >= 0
+                  ? "text-emerald-700"
+                  : "text-red-700"
+              }
+            >
+              {fmtUsd(totalRealTradingPnlUsd, true)}
+            </strong>{" "}
+            (≈ {formatIdr(totalRealTradingPnlUsd * safeUsdToIdr, true)})
+          </span>
+        </div>
+
+        <span className="text-[11px] font-medium text-[#0F766E]">
+          Setiap profit trade otomatis mengisi Fokus Kantong aktif
+        </span>
+      </div>
+
+      {/* SECTION 1: EMPTY STATE OR HERO ACTIVE FOCUS POCKET (UNIFIED WITH TRADE PNL) */}
       {!activePocket ? (
         <section
           aria-label="Buat kantong target pertamamu"
@@ -578,20 +705,22 @@ export function GoalPocketsWorkspace({
           <div className="max-w-2xl space-y-3">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-[#CCFBF1]">
               <Target aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Simpel &amp; Bebas Ribet • Tanpa Harus Trading Dulu</span>
+              <span>Kantong Target &amp; History PnL Jadi 1 • Tanpa Compounding</span>
             </span>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Mau nabung buat target apa dulu hari ini?
+              Pilih Kantong Target buat nampung hasil profitmu!
             </h1>
             <p className="text-sm text-teal-100/90 leading-relaxed">
-              Buat kantong target nyata seperti{" "}
-              <strong className="text-white">Beli RAM $100</strong> atau{" "}
-              <strong className="text-white">Gear Musik</strong>. Kamu bisa punya
-              beberapa kantong sekaligus lalu{" "}
+              Karena modal trading{" "}
               <strong className="text-white">
-                pilih mana yang jadi fokus hari ini
-              </strong>{" "}
-              biar jelas progresnya dalam Dolar ($) &amp; Rupiah (Rp).
+                tidak digulung (non-compounding)
+              </strong>
+              , buat kantong tujuan seperti{" "}
+              <strong className="text-white">Beli RAM $100</strong>. Tiap hari
+              kamu tinggal{" "}
+              <strong className="text-white">pick kantong mana yang aktif</strong>
+              — setiap transaksi profit di History PnL otomatis masuk mengisi
+              kantong tersebut!
             </p>
           </div>
 
@@ -646,14 +775,14 @@ export function GoalPocketsWorkspace({
           aria-label="Fokus kantong target hari ini"
           className="grid grid-cols-1 gap-4 lg:grid-cols-12"
         >
-          {/* Left 7 Cols: Hero Active Focus Pocket */}
+          {/* Left 7 Cols: Hero Active Focus Pocket (Auto-Fed by Trade PnL) */}
           <div className="wallet-hero-surface rounded-2xl p-5 sm:p-6 text-white lg:col-span-7 flex flex-col justify-between">
             <div>
-              {/* Top Pill + Quick Focus Switcher */}
+              {/* Top Pill + Quick Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400/20 px-3 py-1 text-xs font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-300/30">
                   <Target aria-hidden="true" className="h-3.5 w-3.5" />
-                  <span>Fokus Kantong Hari Ini</span>
+                  <span>Fokus Kantong Hari Ini (Tujuan Profit Trade)</span>
                 </span>
 
                 <div className="flex items-center gap-1.5">
@@ -676,7 +805,7 @@ export function GoalPocketsWorkspace({
                 </div>
               </div>
 
-              {/* Quick Switcher Strip when user has multiple pockets ("daily bisa pick yg mana dlu") */}
+              {/* Quick Switcher Strip when user has multiple pockets */}
               {vault.pockets.length > 1 ? (
                 <div className="mt-3.5 flex items-center gap-1.5 overflow-x-auto pb-1">
                   <span className="shrink-0 text-[11px] font-medium text-teal-100/80 mr-1">
@@ -704,7 +833,7 @@ export function GoalPocketsWorkspace({
                 </div>
               ) : null}
 
-              {/* Main Pocket Name + Amount + SVG Ring */}
+              {/* Main Pocket Name + Unified Collected Amount + SVG Ring */}
               <div className="mt-5 flex items-center justify-between gap-4">
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex items-center gap-2.5">
@@ -728,18 +857,18 @@ export function GoalPocketsWorkspace({
 
                   <div className="pt-2">
                     <p className="text-xs font-medium text-teal-100/80">
-                      Terkumpul Saat Ini
+                      Terkumpul di Kantong (Profit Trade + Setoran)
                     </p>
                     <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
                       <span className="font-display text-3xl sm:text-4xl font-bold tabular-nums text-white">
-                        {fmtUsd(activePocket.savedUsd)}
+                        {fmtUsd(activeCollectedUsd)}
                       </span>
                       <span className="text-base sm:text-lg font-semibold tabular-nums text-teal-200/90">
                         / {fmtUsd(activePocket.targetUsd)}
                       </span>
                     </div>
                     <p className="mt-1 text-xs font-medium tabular-nums text-teal-100/85">
-                      ≈ {formatIdr(activePocket.savedUsd * safeUsdToIdr)} dari{" "}
+                      ≈ {formatIdr(activeCollectedUsd * safeUsdToIdr)} dari{" "}
                       {formatIdr(activePocket.targetUsd * safeUsdToIdr)}
                     </p>
                   </div>
@@ -777,32 +906,53 @@ export function GoalPocketsWorkspace({
                       {activeProgressPct}%
                     </span>
                     <span className="text-[10px] font-medium text-teal-100/80">
-                      progres
+                      terisi
                     </span>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Bottom Pace Breakdown Strip */}
+            {/* Bottom Source & Pace Breakdown Strip */}
             <div className="mt-5 grid grid-cols-3 gap-2.5 border-t border-white/15 pt-4">
+              <div className="rounded-xl bg-white/10 px-3 py-2.5">
+                <p className="text-[11px] text-teal-100/80">
+                  Dari Profit Trading
+                </p>
+                <p
+                  className={`mt-0.5 font-display text-sm sm:text-base font-bold tabular-nums ${
+                    activeTradingPnlUsd >= 0
+                      ? "text-emerald-200"
+                      : "text-rose-200"
+                  }`}
+                >
+                  {fmtUsd(activeTradingPnlUsd, true)}
+                </p>
+                <p className="text-[10px] tabular-nums text-teal-100/75 truncate">
+                  {activeTradeCount} trade
+                  {activeManualUsd !== 0
+                    ? ` • Manual ${fmtUsd(activeManualUsd, true)}`
+                    : ""}
+                </p>
+              </div>
+
               <div className="rounded-xl bg-white/10 px-3 py-2.5">
                 <p className="text-[11px] text-teal-100/80">Sisa Target</p>
                 <p className="mt-0.5 font-display text-sm sm:text-base font-bold tabular-nums text-white">
                   {activeRemainingUsd <= 0
-                    ? "Tercapai! 🎉"
+                    ? "Penuh! 🎉"
                     : fmtUsd(activeRemainingUsd)}
                 </p>
                 <p className="text-[10px] tabular-nums text-teal-100/75 truncate">
                   {activeRemainingUsd > 0
                     ? formatIdr(activeRemainingUsd * safeUsdToIdr)
-                    : "100% komplit"}
+                    : `Surplus +${fmtUsd(activeBalance?.surplusUsd ?? 0)}`}
                 </p>
               </div>
 
               <div className="rounded-xl bg-white/10 px-3 py-2.5">
                 <p className="text-[11px] text-teal-100/80">
-                  Cicil Harian ({activePaceDays} hr)
+                  Kejar Harian ({activePaceDays} hr)
                 </p>
                 <p className="mt-0.5 font-display text-sm sm:text-base font-bold tabular-nums text-emerald-200">
                   {fmtUsd(activeDailySaveUsd)}
@@ -814,67 +964,79 @@ export function GoalPocketsWorkspace({
                   ≈ {formatIdr(activeDailySaveUsd * safeUsdToIdr)}
                 </p>
               </div>
-
-              <div className="rounded-xl bg-white/10 px-3 py-2.5">
-                <p className="text-[11px] text-teal-100/80">Cicil Mingguan</p>
-                <p className="mt-0.5 font-display text-sm sm:text-base font-bold tabular-nums text-white">
-                  {fmtUsd(activeWeeklySaveUsd)}
-                  <span className="text-[11px] font-normal text-teal-100/80">
-                    /mgg
-                  </span>
-                </p>
-                <p className="text-[10px] tabular-nums text-teal-100/75 truncate">
-                  ≈ {formatIdr(activeWeeklySaveUsd * safeUsdToIdr)}
-                </p>
-              </div>
             </div>
           </div>
 
-          {/* Right 5 Cols: Quick Top-Up / Withdraw into Active Focus Pocket */}
+          {/* Right 5 Cols: Trade Actions + Manual Top-Up/Withdraw + Unified Pocket Feed */}
           <div className="wallet-card rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-5 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                 <div>
                   <h2 className="font-display text-base font-bold text-slate-900">
-                    Isi / Tarik Fokus Kantong
+                    Isi Kantong &quot;{activePocket.name}&quot;
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Masuk ke{" "}
-                    <strong className="text-slate-700">
-                      {activePocket.name}
-                    </strong>{" "}
-                    (kurs Rp {Math.round(safeUsdToIdr).toLocaleString("id-ID")}
-                    /$)
+                    Otomatis dari profit trade atau tambah setoran manual
                   </p>
                 </div>
 
-                <div className="flex rounded-lg bg-slate-100 p-0.5">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setEntryMode("add")}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      entryMode === "add"
-                        ? "bg-[#0F766E] text-white"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
+                    onClick={onOpenCsvModal}
+                    className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                   >
-                    + Isi
+                    <FileSpreadsheet
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 text-[#0F766E]"
+                    />
+                    <span>Multi-Paste</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setEntryMode("withdraw")}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      entryMode === "withdraw"
-                        ? "bg-amber-600 text-white"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    - Tarik
-                  </button>
+                  {canRecordTrade ? (
+                    <button
+                      type="button"
+                      onClick={onOpenTradeModal}
+                      className="cursor-pointer inline-flex items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#115E59]"
+                    >
+                      <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>Trade</span>
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
-              <form onSubmit={handleAddPocketEntry} className="mt-4 space-y-3">
+              {/* Manual Top-Up / Withdraw Adjustment */}
+              <form onSubmit={handleAddPocketEntry} className="mt-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Tambah / Tarik Saldo Manual (Non-Trade):
+                  </span>
+                  <div className="flex rounded-lg bg-slate-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setEntryMode("add")}
+                      className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        entryMode === "add"
+                          ? "bg-[#0F766E] text-white"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      + Isi
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEntryMode("withdraw")}
+                      className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        entryMode === "withdraw"
+                          ? "bg-amber-600 text-white"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      - Tarik
+                    </button>
+                  </div>
+                </div>
+
                 <div className="flex gap-2">
                   <div className="flex rounded-xl border border-slate-200 bg-slate-50 p-0.5">
                     <button
@@ -883,13 +1045,13 @@ export function GoalPocketsWorkspace({
                         setEntryCurrency("USD");
                         setEntryAmount("");
                       }}
-                      className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                      className={`cursor-pointer rounded-lg px-2 py-1 text-xs font-bold ${
                         entryCurrency === "USD"
                           ? "bg-white text-[#0F766E] shadow-2xs"
                           : "text-slate-500"
                       }`}
                     >
-                      $ USD
+                      $
                     </button>
                     <button
                       type="button"
@@ -897,13 +1059,13 @@ export function GoalPocketsWorkspace({
                         setEntryCurrency("IDR");
                         setEntryAmount("");
                       }}
-                      className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                      className={`cursor-pointer rounded-lg px-2 py-1 text-xs font-bold ${
                         entryCurrency === "IDR"
                           ? "bg-white text-[#0F766E] shadow-2xs"
                           : "text-slate-500"
                       }`}
                     >
-                      Rp IDR
+                      Rp
                     </button>
                   </div>
 
@@ -919,48 +1081,13 @@ export function GoalPocketsWorkspace({
                         ? "Nominal $ (mis. 10)"
                         : "Nominal Rp (mis. 150000)"
                     }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold tabular-nums text-slate-900 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold tabular-nums text-slate-900 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none"
                   />
-                </div>
 
-                {/* Quick Chips */}
-                <div className="flex flex-wrap gap-1.5">
-                  {entryCurrency === "USD"
-                    ? [5, 10, 25, 50].map((amt) => (
-                        <button
-                          key={amt}
-                          type="button"
-                          onClick={() => setEntryAmount(String(amt))}
-                          className="cursor-pointer rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold tabular-nums text-slate-700 hover:border-[#0F766E]/40 hover:bg-[#F0FDFA] hover:text-[#0F766E]"
-                        >
-                          {entryMode === "add" ? "+" : "-"}${amt}
-                        </button>
-                      ))
-                    : [50_000, 100_000, 250_000, 500_000].map((amt) => (
-                        <button
-                          key={amt}
-                          type="button"
-                          onClick={() => setEntryAmount(String(amt))}
-                          className="cursor-pointer rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold tabular-nums text-slate-700 hover:border-[#0F766E]/40 hover:bg-[#F0FDFA] hover:text-[#0F766E]"
-                        >
-                          {entryMode === "add" ? "+" : "-"}Rp{" "}
-                          {amt / 1000}rb
-                        </button>
-                      ))}
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={entryNote}
-                    onChange={(e) => setEntryNote(e.target.value)}
-                    placeholder="Catatan singkat (opsional)"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none"
-                  />
                   <button
                     type="submit"
                     disabled={savingVault}
-                    className={`cursor-pointer shrink-0 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-xs transition-colors disabled:opacity-50 ${
+                    className={`cursor-pointer shrink-0 rounded-xl px-3.5 py-1.5 text-xs font-bold text-white shadow-xs disabled:opacity-50 ${
                       entryMode === "add"
                         ? "bg-[#0F766E] hover:bg-[#115E59]"
                         : "bg-amber-600 hover:bg-amber-700"
@@ -969,48 +1096,72 @@ export function GoalPocketsWorkspace({
                     {entryMode === "add" ? "Simpan" : "Tarik"}
                   </button>
                 </div>
+
+                <input
+                  type="text"
+                  value={entryNote}
+                  onChange={(e) => setEntryNote(e.target.value)}
+                  placeholder="Catatan manual opsional (mis: Tabungan gaji / WD)"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none"
+                />
               </form>
             </div>
 
-            {/* Recent Pocket History */}
+            {/* Unified Feed: Recent Trades + Manual Entries in Active Pocket */}
             <div className="mt-4 border-t border-slate-100 pt-3">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Riwayat Terakhir ({activePocket.entries.length})
+                Aliran Masuk Terakhir ke {activePocket.name}
               </p>
-              {activePocket.entries.length === 0 ? (
+              {activeCombinedFeed.length === 0 ? (
                 <p className="mt-1.5 text-xs text-slate-400">
-                  Belum ada setoran di kantong ini. Yuk mulai cicil!
+                  Belum ada profit trade atau setoran di kantong ini.
                 </p>
               ) : (
                 <ul className="mt-1.5 max-h-28 space-y-1.5 overflow-y-auto pr-1">
-                  {activePocket.entries.slice(0, 5).map((ent) => (
+                  {activeCombinedFeed.map((item) => (
                     <li
-                      key={ent.id}
+                      key={item.id}
                       className="flex items-center justify-between gap-2 text-xs"
                     >
-                      <span className="truncate text-slate-600">
-                        {ent.note}
-                      </span>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
-                          className={`font-bold tabular-nums ${
-                            ent.amountUsd >= 0
-                              ? "text-emerald-700"
-                              : "text-amber-700"
+                          className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[10px] font-bold ${
+                            item.kind === "trade"
+                              ? "bg-[#F0FDFA] text-[#0F766E]"
+                              : "bg-slate-100 text-slate-600"
                           }`}
                         >
-                          {fmtUsd(ent.amountUsd, true)}
+                          {item.kind === "trade" ? "PnL" : "Manual"}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleDeleteEntry(activePocket, ent.id)
-                          }
-                          aria-label="Hapus catatan ini"
-                          className="cursor-pointer text-slate-300 hover:text-red-600"
+                        <span className="truncate text-slate-700">
+                          {item.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`font-bold tabular-nums ${
+                            item.amountUsd >= 0
+                              ? "text-emerald-700"
+                              : "text-red-700"
+                          }`}
                         >
-                          <X aria-hidden="true" className="h-3.5 w-3.5" />
-                        </button>
+                          {fmtUsd(item.amountUsd, true)}
+                        </span>
+                        {item.rawEntryId ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleDeleteEntry(
+                                activePocket,
+                                item.rawEntryId!
+                              )
+                            }
+                            aria-label="Hapus catatan manual"
+                            className="cursor-pointer text-slate-300 hover:text-red-600"
+                          >
+                            <X aria-hidden="true" className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null}
                       </div>
                     </li>
                   ))}
@@ -1037,8 +1188,7 @@ export function GoalPocketsWorkspace({
                   : "Buat Kantong Target Baru"}
               </h2>
               <p className="text-xs text-slate-500">
-                Contoh: Beli RAM $100, Upgrade Monitor, Senar &amp; Stik Drum,
-                dll.
+                Contoh: Beli RAM $100, Upgrade Monitor, Gear Musik, dll.
               </p>
             </div>
             <button
@@ -1168,7 +1318,7 @@ export function GoalPocketsWorkspace({
       ) : null}
 
       {/* SECTION 2: ALL POCKETS GRID ("daily bisa pick yg mana dlu") */}
-      {vault.pockets.length > 0 ? (
+      {pocketBalances.list.length > 0 ? (
         <section
           aria-label="Daftar semua kantong target"
           className="wallet-card rounded-2xl border border-slate-200 bg-white p-5"
@@ -1176,19 +1326,18 @@ export function GoalPocketsWorkspace({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
-                Semua Kantong Target ({vault.pockets.length})
+                Daftar Kantong Tujuan Profit ({pocketBalances.list.length})
               </h2>
               <p className="text-xs text-slate-500">
-                Pilih kantong mana yang mau kamu kejar dulu hari ini • Total
-                terkumpul{" "}
+                Pick kantong mana yang mau diisi hari ini • Total terkumpul{" "}
                 <strong className="text-slate-700 tabular-nums">
-                  {fmtUsd(pocketsSummary.totalSavedUsd)}
+                  {fmtUsd(pocketsSummary.totalCollectedUsd)}
                 </strong>{" "}
                 dari{" "}
                 <span className="tabular-nums">
                   {fmtUsd(pocketsSummary.totalTargetUsd)}
                 </span>{" "}
-                ({pocketsSummary.completedCount} selesai)
+                ({pocketsSummary.completedCount} lunas)
               </p>
             </div>
 
@@ -1203,15 +1352,17 @@ export function GoalPocketsWorkspace({
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-            {vault.pockets.map((pocket) => {
+            {pocketBalances.list.map((bal) => {
+              const {
+                pocket,
+                totalCollectedUsd,
+                tradingPnlUsd,
+                manualSavedUsd,
+                progressPct,
+                tradeCount,
+              } = bal;
               const isFocus = activePocket?.id === pocket.id;
-              const pct = Math.min(
-                100,
-                Math.round(
-                  (pocket.savedUsd / Math.max(1, pocket.targetUsd)) * 100
-                )
-              );
-              const isComplete = pocket.savedUsd >= pocket.targetUsd;
+              const isComplete = totalCollectedUsd >= pocket.targetUsd;
 
               return (
                 <div
@@ -1265,31 +1416,44 @@ export function GoalPocketsWorkspace({
                       </div>
                     </div>
 
-                    {/* Progress bar */}
+                    {/* Progress bar + PnL source breakdown */}
                     <div className="mt-3.5 space-y-1.5">
                       <div className="flex items-baseline justify-between text-xs tabular-nums">
                         <span className="font-bold text-slate-900">
-                          {fmtUsd(pocket.savedUsd)}
+                          {fmtUsd(totalCollectedUsd)}
                         </span>
                         <span
                           className={`font-semibold ${
                             isComplete ? "text-emerald-700" : "text-slate-500"
                           }`}
                         >
-                          {pct}%
+                          {progressPct}%
                         </span>
                       </div>
                       <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                         <div
                           className="h-full rounded-full transition-all duration-300"
                           style={{
-                            width: `${pct}%`,
+                            width: `${progressPct}%`,
                             backgroundColor: isComplete
                               ? "#059669"
                               : pocket.color || "#0F766E",
                           }}
                         />
                       </div>
+                      <p className="text-[11px] tabular-nums text-slate-500 flex items-center gap-1.5">
+                        <TrendingUp
+                          aria-hidden="true"
+                          className="h-3 w-3 text-[#0F766E]"
+                        />
+                        <span>
+                          PnL Trade: {fmtUsd(tradingPnlUsd, true)} ({tradeCount}
+                          x)
+                          {manualSavedUsd !== 0
+                            ? ` • Manual: ${fmtUsd(manualSavedUsd, true)}`
+                            : ""}
+                        </span>
+                      </p>
                     </div>
                   </div>
 
@@ -1300,7 +1464,7 @@ export function GoalPocketsWorkspace({
                           aria-hidden="true"
                           className="h-4 w-4 shrink-0"
                         />
-                        <span>Fokus Hari Ini</span>
+                        <span>Fokus Aktif (Tujuan PnL)</span>
                       </span>
                     ) : (
                       <button
@@ -1327,184 +1491,121 @@ export function GoalPocketsWorkspace({
         </section>
       ) : null}
 
-      {/* SECTION 3: DAILY HABIT QUICK LAUNCHER (GITAR & DRUM 30M) + KAS & ASET SUMMARY */}
+      {/* COMPACT DAILY HABIT & LIVE ASSETS STRIP */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Daily Habit Routine Quick Card */}
+        {/* Daily Habit Quick Strip */}
         <section
           aria-label="Rutinitas harian gitar dan drum"
-          className="wallet-card rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-7"
+          className="wallet-card rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 lg:col-span-8"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
                 Rutinitas Harian (Gitar &amp; Drum)
               </h2>
-              <p className="text-xs text-slate-500">
-                Dilengkapi timer hitung mundur, tombol pause, riwayat sesi &amp;
-                kalender otomatis
-              </p>
+              {activeTimerSummary ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#F0FDFA] px-2.5 py-0.5 text-xs font-bold tabular-nums text-[#0F766E] ring-1 ring-[#0F766E]/25">
+                  <Clock
+                    aria-hidden="true"
+                    className="h-3 w-3 animate-pulse"
+                  />
+                  {activeTimerSummary.habitName} •{" "}
+                  {activeTimerSummary.formattedClock}
+                </span>
+              ) : null}
             </div>
             <button
               type="button"
-              onClick={() => onOpenTab("habits")}
+              onClick={() => onOpenPrimaryTab("habits")}
               className="cursor-pointer inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] hover:underline"
             >
-              <span>Buka Studio &amp; Kalender</span>
+              <span>Studio Timer &amp; Kalender</span>
               <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          {activeTimerSummary ? (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0F766E]/30 bg-[#F0FDFA] px-3.5 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#0F766E]">
-                <Clock aria-hidden="true" className="h-4 w-4 animate-pulse" />
-                <span>
-                  Sesi Aktif: <strong>{activeTimerSummary.habitName}</strong> •{" "}
-                  <span className="font-mono font-bold tabular-nums">
-                    {activeTimerSummary.formattedClock}
-                  </span>{" "}
-                  ({activeTimerSummary.isRunning ? "Berjalan" : "Di-pause"})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenTab("habits")}
-                className="cursor-pointer rounded-lg bg-[#0F766E] px-3 py-1 text-xs font-bold text-white hover:bg-[#115E59]"
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {habitTodayStats.map(({ habit, todayMin, pct, streak, isDone }) => (
+              <div
+                key={habit.id}
+                className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
+                  isDone
+                    ? "border-emerald-200 bg-emerald-50/50"
+                    : "border-slate-200 bg-slate-50/50"
+                }`}
               >
-                Lanjutkan Sesi
-              </button>
-            </div>
-          ) : null}
-
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {habitTodayStats.map(
-              ({ habit, todayMin, pct, streak, isDone }) => (
-                <div
-                  key={habit.id}
-                  className={`flex flex-col justify-between rounded-xl border p-3.5 ${
-                    isDone
-                      ? "border-emerald-200 bg-emerald-50/50"
-                      : "border-slate-200 bg-slate-50/50"
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white"
-                          style={{ backgroundColor: habit.color || "#0F766E" }}
-                        >
-                          <HabitIconBadge icon={habit.icon} />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-slate-900">
-                            {habit.name}
-                          </p>
-                          <p className="text-[11px] tabular-nums text-slate-500">
-                            {todayMin} / {habit.targetMinutes} menit hari ini
-                          </p>
-                        </div>
-                      </div>
-
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white"
+                    style={{ backgroundColor: habit.color || "#0F766E" }}
+                  >
+                    <HabitIconBadge icon={habit.icon} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-xs sm:text-sm font-bold text-slate-900">
+                        {habit.name}
+                      </p>
                       {streak > 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold tabular-nums text-amber-800">
-                          <Flame aria-hidden="true" className="h-3 w-3" />
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-amber-800">
+                          <Flame aria-hidden="true" className="h-2.5 w-2.5" />
                           {streak}h
                         </span>
                       ) : null}
                     </div>
-
-                    <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{
-                          width: `${pct}%`,
-                          backgroundColor: isDone
-                            ? "#059669"
-                            : habit.color || "#0F766E",
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="mt-3 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500">
-                      {habit.reminderEnabled
-                        ? `Pengingat ${habit.reminderTime}`
-                        : "Pengingat mati"}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => onStartHabitQuick(habit.id)}
-                      className={`cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
-                        isDone
-                          ? "border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50"
-                          : "bg-[#0F766E] text-white hover:bg-[#115E59]"
-                      }`}
-                    >
-                      <Play aria-hidden="true" className="h-3 w-3" />
-                      <span>
-                        {isDone
-                          ? "Tambah Sesi"
-                          : `Mulai ${habit.targetMinutes}m`}
-                      </span>
-                    </button>
+                    <p className="text-[11px] tabular-nums text-slate-500">
+                      {todayMin}/{habit.targetMinutes}m ({pct}%)
+                    </p>
                   </div>
                 </div>
-              )
-            )}
+
+                <button
+                  type="button"
+                  onClick={() => onStartHabitQuick(habit.id)}
+                  className={`cursor-pointer shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                    isDone
+                      ? "border border-emerald-300 bg-white text-emerald-800"
+                      : "bg-[#0F766E] text-white hover:bg-[#115E59]"
+                  }`}
+                >
+                  <Play aria-hidden="true" className="h-3 w-3" />
+                  <span>{isDone ? "+Sesi" : `${habit.targetMinutes}m`}</span>
+                </button>
+              </div>
+            ))}
           </div>
         </section>
 
-        {/* Wallet & Optional Trading Mode Bridge */}
+        {/* Live Kas & Aset Shortcut */}
         <section
-          aria-label="Ringkasan kas, aset dan mode trading"
-          className="wallet-card rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-5 flex flex-col justify-between gap-4"
+          aria-label="Ringkasan kas dan aset live"
+          className="wallet-card rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 lg:col-span-4 flex flex-col justify-between"
         >
           <div>
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Saldo Kas &amp; Aset Live
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Kas &amp; Aset Live
               </span>
-              <span className="rounded-full bg-[#F0FDFA] px-2.5 py-0.5 text-[11px] font-semibold text-[#0F766E]">
-                CoinGecko Realtime
+              <span className="rounded-full bg-[#F0FDFA] px-2 py-0.5 text-[10px] font-semibold text-[#0F766E]">
+                CoinGecko
               </span>
             </div>
-            <p className="mt-2 font-display text-2xl font-bold tabular-nums text-slate-900">
+            <p className="mt-1.5 font-display text-xl font-bold tabular-nums text-slate-900">
               {fmtUsd(totalAssetsUsd)}
             </p>
-            <p className="text-xs font-medium tabular-nums text-slate-500">
+            <p className="text-xs tabular-nums text-slate-500">
               ≈ {formatIdr(totalAssetsUsd * safeUsdToIdr)}
             </p>
-
-            <button
-              type="button"
-              onClick={() => onOpenTab("wallet")}
-              className="mt-3 cursor-pointer inline-flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:border-[#0F766E]/40 hover:bg-[#F0FDFA]"
-            >
-              <span>Catat Uang Masuk / Keluar &amp; Aset Crypto/Fiat</span>
-              <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
           </div>
 
-          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-3.5">
-            <p className="text-xs font-semibold text-slate-700">
-              Belum mulai trading? Tenang!
-            </p>
-            <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed">
-              Semua fitur Jurnal CEX, Kalkulator Risiko ($), &amp; Voucher tetap
-              utuh dan disimpan rapi di tab <strong>Mode Trading</strong>.
-            </p>
-            <button
-              type="button"
-              onClick={() => onOpenTab("trading")}
-              className="mt-2 cursor-pointer inline-flex items-center gap-1 text-xs font-bold text-[#0F766E] hover:underline"
-            >
-              <span>Lihat Mode Trading</span>
-              <ArrowRight aria-hidden="true" className="h-3 w-3" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onOpenPrimaryTab("wallet")}
+            className="mt-3 cursor-pointer inline-flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:border-[#0F766E]/40 hover:bg-[#F0FDFA]"
+          >
+            <span>Buka Masuk/Keluar &amp; Aset</span>
+            <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
         </section>
       </div>
     </div>

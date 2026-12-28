@@ -902,23 +902,19 @@ export function RiskTargetFullView({
     takerFeePct,
   ]);
 
-  // 4-Week & 12-Week Compounding Projection Table (in Dollars)
+  // Non-Compounding (Flat Base Capital) Harvest Projection Table (Profit -> Kantong Target)
   const compoundingRows = useMemo(() => {
-    const wPct = Math.max(0, liveResolvedTargets.weeklyPct || 10.5) / 100;
-    const tradeRiskRatio =
-      liveCapital > 0 ? liveMaxLossPerTradeUsd / liveCapital : 0.035;
+    const weeklyUsd = Math.max(0, liveResolvedTargets.weeklyUsd || 0);
     const checkpoints = [1, 2, 4, 8, 12];
     return checkpoints.map((wk) => {
-      const projected = liveCapital * Math.pow(1 + wPct, wk);
-      const nextTradeLossCap = projected * tradeRiskRatio;
       return {
         week: wk,
-        capital: projected,
-        gain: projected - liveCapital,
-        tradeLossCap: nextTradeLossCap,
+        capital: liveCapital, // Flat modal — never compounded
+        gain: weeklyUsd * wk, // Linear harvested profit into Kantong Target
+        tradeLossCap: liveMaxLossPerTradeUsd, // Flat risk per trade
       };
     });
-  }, [liveCapital, liveResolvedTargets.weeklyPct, liveMaxLossPerTradeUsd]);
+  }, [liveCapital, liveResolvedTargets.weeklyUsd, liveMaxLossPerTradeUsd]);
 
   async function handleSavePlan(e: React.FormEvent) {
     e.preventDefault();
@@ -1362,13 +1358,13 @@ export function RiskTargetFullView({
               </div>
             </div>
 
-            {/* Base Capital */}
+            {/* Base Capital (Flat / Non-Compounding) */}
             <div>
               <label
                 htmlFor="plan-base-cap"
                 className="block text-xs font-medium text-slate-700 mb-1"
               >
-                Patokan Modal Uang Asli ($ USDT)
+                Modal Kerja Tetap ($ USDT • Tanpa Compounding)
               </label>
               <input
                 id="plan-base-cap"
@@ -1377,12 +1373,13 @@ export function RiskTargetFullView({
                 min="0"
                 value={baseCapOverride}
                 onChange={(e) => setBaseCapOverride(e.target.value)}
-                placeholder={`Otomatis mengikuti Ekuitas Live ($${counters.effectiveCapital.toFixed(2)})`}
+                placeholder={`Modal Dasar Tetap ($${counters.effectiveCapital.toFixed(2)})`}
                 className={`${INPUT_CLASS} tabular-nums`}
               />
               <p className="mt-1 text-[11px] text-slate-600">
-                Kosongkan agar mengikuti ekuitas live, atau isi misal{" "}
-                <code>50</code> / <code>100</code> untuk mengunci patokan modal.
+                Modal kerja <strong>tidak digulung (non-compounding)</strong> —
+                profit otomatis masuk ke Kantong Target, sedangkan risiko per
+                trade tetap stabil.
               </p>
             </div>
 
@@ -1784,11 +1781,11 @@ export function RiskTargetFullView({
               ) : null}
             </div>
 
-            {/* Compounding Projection Table */}
+            {/* Non-Compounding Harvest Projection Table */}
             <div className="pt-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 mb-2">
-                Proyeksi Pertumbuhan Modal ${liveCapital.toFixed(0)} (+$
-                {liveResolvedTargets.weeklyUsd.toFixed(2)}/Minggu)
+                Proyeksi Panen ke Kantong • Modal Tetap ${liveCapital.toFixed(0)} (+$
+                {liveResolvedTargets.weeklyUsd.toFixed(2)}/Minggu, Tanpa Compounding)
               </h3>
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="min-w-full divide-y divide-slate-200 text-xs">
@@ -1804,19 +1801,19 @@ export function RiskTargetFullView({
                         scope="col"
                         className="px-3 py-2 text-right font-medium text-slate-600"
                       >
-                        Estimasi Modal
+                        Modal Kerja (Tetap)
                       </th>
                       <th
                         scope="col"
                         className="px-3 py-2 text-right font-medium text-slate-600"
                       >
-                        Profit Terkumpul
+                        Masuk Kantong Target
                       </th>
                       <th
                         scope="col"
                         className="px-3 py-2 text-right font-medium text-slate-600"
                       >
-                        Maks Rugi/Trade
+                        Risiko / Trade (Tetap)
                       </th>
                     </tr>
                   </thead>
