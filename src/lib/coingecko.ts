@@ -305,6 +305,31 @@ export async function searchCoinGeckoCoins(
   return [];
 }
 
+export function computeWeightedSpotCost(
+  prevQty: number,
+  prevCost: number,
+  addQty: number,
+  buyPrice: number
+): { totalQty: number; newCostPrice: number } {
+  const safePrevQty = Math.max(0, Number(prevQty) || 0);
+  const safePrevCost = Math.max(0, Number(prevCost) || 0);
+  const safeAddQty = Math.max(0, Number(addQty) || 0);
+  const safeBuyPrice = Math.max(0, Number(buyPrice) || 0);
+  const totalQty = safePrevQty + safeAddQty;
+  if (totalQty <= 0) {
+    return { totalQty: 0, newCostPrice: 0 };
+  }
+  if (safePrevQty <= 0 || safePrevCost <= 0) {
+    return { totalQty, newCostPrice: safeBuyPrice };
+  }
+  if (safeAddQty <= 0 || safeBuyPrice <= 0) {
+    return { totalQty, newCostPrice: safePrevCost };
+  }
+  const newCostPrice =
+    (safePrevCost * safePrevQty + safeBuyPrice * safeAddQty) / totalQty;
+  return { totalQty, newCostPrice };
+}
+
 export function evaluateAssetValuation(
   asset: PortfolioAsset,
   market: CoinGeckoMarketPayload
@@ -313,9 +338,11 @@ export function evaluateAssetValuation(
   unitPriceIdr: number;
   valueUsd: number;
   valueIdr: number;
+  costBasisUsd: number | null;
   change24hPct: number | null;
   unrealizedPnlUsd: number | null;
   unrealizedPnlPct: number | null;
+  priceUnavailable: boolean;
 } {
   if (asset.kind === "fiat") {
     const code = asset.symbol.toUpperCase() as FiatCurrencyCode;
@@ -328,9 +355,11 @@ export function evaluateAssetValuation(
       unitPriceIdr: unitIdr,
       valueUsd,
       valueIdr,
+      costBasisUsd: null,
       change24hPct: null,
       unrealizedPnlUsd: null,
       unrealizedPnlPct: null,
+      priceUnavailable: false,
     };
   }
 
@@ -339,19 +368,18 @@ export function evaluateAssetValuation(
   const unitPriceIdr = quote ? quote.idr : unitPriceUsd * market.usdToIdr;
   const valueUsd = asset.quantity * unitPriceUsd;
   const valueIdr = asset.quantity * unitPriceIdr;
+  const priceUnavailable = unitPriceUsd <= 0;
 
+  let costBasisUsd: number | null = null;
   let unrealizedPnlUsd: number | null = null;
   let unrealizedPnlPct: number | null = null;
-  if (
-    asset.avgBuyUsd !== null &&
-    asset.avgBuyUsd > 0 &&
-    unitPriceUsd > 0 &&
-    asset.quantity > 0
-  ) {
-    const costBasis = asset.quantity * asset.avgBuyUsd;
-    unrealizedPnlUsd = valueUsd - costBasis;
-    unrealizedPnlPct =
-      costBasis > 0 ? ((valueUsd - costBasis) / costBasis) * 100 : null;
+  if (asset.avgBuyUsd !== null && asset.avgBuyUsd > 0 && asset.quantity > 0) {
+    costBasisUsd = asset.quantity * asset.avgBuyUsd;
+    if (unitPriceUsd > 0) {
+      unrealizedPnlUsd = valueUsd - costBasisUsd;
+      unrealizedPnlPct =
+        costBasisUsd > 0 ? ((valueUsd - costBasisUsd) / costBasisUsd) * 100 : null;
+    }
   }
 
   return {
@@ -359,9 +387,11 @@ export function evaluateAssetValuation(
     unitPriceIdr,
     valueUsd,
     valueIdr,
+    costBasisUsd,
     change24hPct: quote ? quote.usd24hChange : null,
     unrealizedPnlUsd,
     unrealizedPnlPct,
+    priceUnavailable,
   };
 }
 

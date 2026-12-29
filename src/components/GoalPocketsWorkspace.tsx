@@ -871,6 +871,12 @@ export function GoalPocketsWorkspace({
                       ≈ {formatIdr(activeCollectedUsd * safeUsdToIdr)} dari{" "}
                       {formatIdr(activePocket.targetUsd * safeUsdToIdr)}
                     </p>
+                    {activeBalance && activeBalance.rawNetCollectedUsd < 0 ? (
+                      <p className="mt-1.5 inline-flex items-center rounded-lg bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-100 ring-1 ring-inset ring-rose-300/30 tabular-nums">
+                        Net PnL Kantong: {fmtUsd(activeBalance.rawNetCollectedUsd, true)}{" "}
+                        (terpotong rugi trade lama; profit baru mengurangi defisit dulu)
+                      </p>
+                    ) : null}
                   </div>
                 </div>
 

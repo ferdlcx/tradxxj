@@ -3,6 +3,7 @@ import { metric } from "@vercel/functions";
 import { createClient } from "@/lib/supabase/server";
 import { calculateDualPnl, estimateGrossPnlFromPrices } from "@/lib/pnl";
 import { getExchangePreset } from "@/lib/exchanges";
+import { VAULT_EXCHANGE_SENTINEL } from "@/lib/vault";
 import type { MarginSource, TradeSide, TradeSource } from "@/lib/types";
 
 export async function POST(request: Request) {
@@ -33,7 +34,8 @@ export async function POST(request: Request) {
       const { data: existingAccs, error: accErr } = await supabase
         .from("cex_accounts")
         .select("id, exchange_id, exchange_name, account_label")
-        .eq("user_id", userId);
+        .eq("user_id", userId)
+        .neq("exchange_id", VAULT_EXCHANGE_SENTINEL);
 
       if (accErr) {
         return NextResponse.json({ error: accErr.message }, { status: 400 });

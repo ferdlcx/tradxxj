@@ -11,12 +11,13 @@ import { getExchangePreset, MARGIN_SOURCE_META } from "@/lib/exchanges";
 import type {
   CexAccount,
   DisciplineCounters,
+  GoalPocket,
   MarginSource,
   Trade,
 } from "@/lib/types";
 import { ModalDialog } from "./ModalDialog";
 import { DailyRrReminderBanner } from "./RiskTargetWorkspace";
-import { Upload, Copy, Check, FileText, Loader2 } from "lucide-react";
+import { Upload, Copy, Check, FileText, Loader2, Target } from "lucide-react";
 
 const SAMPLE_MULTI_PASTE = `weex | BTC/USDT | LONG | 20 | -35.00 | 0 | trial_fund | 100 | 95400 | 94100 | 2026-12-14 09:15 | Bonus WEEX 50u
 bybit | SOL/USDT | SHORT | 25 | +64.50 | 1.10 | real | 0 | 228.40 | 219.80 | 2026-12-14 09:42 | Breakout M15
@@ -26,11 +27,16 @@ weex | BTC/USDT | LONG | 20 | -35.00 | 0 | trial_fund | 100 | 95400 | 94100 | 20
 interface CsvImportModalProps {
   open: boolean;
   onClose: () => void;
-  onImported: (summaryMsg?: string) => void;
+  onImported: (
+    summaryMsg?: string,
+    result?: { insertedTrades: Trade[]; targetPocketId: string | null }
+  ) => void | Promise<void>;
   accounts: CexAccount[];
   existingTrades: Trade[];
   defaultAccountId?: string;
   counters?: DisciplineCounters;
+  pockets?: GoalPocket[];
+  activePocketId?: string | null;
 }
 
 const INPUT_CLASS =
@@ -44,6 +50,8 @@ export function CsvImportModal({
   existingTrades,
   defaultAccountId,
   counters,
+  pockets = [],
+  activePocketId = null,
 }: CsvImportModalProps) {
   const initialAcc =
     accounts.find((a) => a.id === defaultAccountId) ?? accounts[0] ?? null;
@@ -53,6 +61,9 @@ export function CsvImportModal({
   );
   const [defaultMargin, setDefaultMargin] = useState<MarginSource>(
     initialAcc?.default_margin_source ?? "real"
+  );
+  const [selectedPocketId, setSelectedPocketId] = useState(
+    activePocketId ?? pockets[0]?.id ?? ""
   );
   const [rawText, setRawText] = useState("");
   const [rows, setRows] = useState<SmartPasteRow[]>([]);
@@ -66,14 +77,24 @@ export function CsvImportModal({
     let dupDbCount = 0;
     let dupBatchCount = 0;
     let selectedCount = 0;
+    let selectedRealPnlSum = 0;
 
     for (const r of rows) {
       if (r.dedupeStatus === "new") newCount++;
       else if (r.dedupeStatus === "duplicate_db") dupDbCount++;
       else if (r.dedupeStatus === "duplicate_batch") dupBatchCount++;
-      if (r.selected) selectedCount++;
+      if (r.selected) {
+        selectedCount++;
+        selectedRealPnlSum += Number(r.realNetPnl) || 0;
+      }
     }
-    return { newCount, dupDbCount, dupBatchCount, selectedCount };
+    return {
+      newCount,
+      dupDbCount,
+      dupBatchCount,
+      selectedCount,
+      selectedRealPnlSum: Math.round(selectedRealPnlSum * 100) / 100,
+    };
   }, [rows]);
 
   function runParse(nextText: string, exId: string, margin: MarginSource) {
@@ -203,7 +224,18 @@ export function CsvImportModal({
         msgParts.push(`${autoAcc} sumber CEX baru dibuat otomatis`);
       }
 
-      onImported(msgParts.join(" • "));
+      const insertedTrades = Array.isArray(json.trades)
+        ? (json.trades as Trade[])
+        : [];
+      const targetPocket = pockets.find((p) => p.id === selectedPocketId);
+      if (targetPocket && insertedTrades.length > 0) {
+        msgParts.push(`masuk ke "${targetPocket.name}"`);
+      }
+
+      await onImported(msgParts.join(" • "), {
+        insertedTrades,
+        targetPocketId: selectedPocketId || null,
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Terjadi kesalahan");
@@ -558,6 +590,61 @@ export function CsvImportModal({
             </div>
           </div>
         ) : null}
+
+        {pockets.length > 0 ? (
+          <div className="flex flex-col gap-2 rounded-lg border border-[#0F766E]/25 bg-[#F0FDFA] p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2 text-xs text-slate-800">
+              <Target
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-[#0F766E]"
+              />
+              <div>
+                <p className="font-semibold text-slate-900">
+                  Masuk ke Kantong Target
+                </p>
+                {stats.selectedCount > 0 ? (
+                  <p className="text-[11px] tabular-nums text-slate-600">
+                    Estimasi dampak{" "}
+                    <strong
+                      className={
+                        stats.selectedRealPnlSum >= 0
+                          ? "text-emerald-700"
+                          : "text-red-700"
+                      }
+                    >
+                      {stats.selectedRealPnlSum >= 0 ? "+" : "-"}$
+                      {Math.abs(stats.selectedRealPnlSum).toFixed(2)}
+                    </strong>{" "}
+                    ke kantong tujuan
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-600">
+                    Pilih baris di atas untuk langsung mengisi kantong ini
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <select
+              aria-label="Pilih kantong target tujuan"
+              value={selectedPocketId}
+              onChange={(e) => setSelectedPocketId(e.target.value)}
+              className="w-full sm:w-56 rounded-md border border-[#0F766E]/30 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            >
+              {pockets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} (Target ${p.targetUsd.toFixed(0)})
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            Tip: Buat <strong className="text-slate-800">Kantong Target</strong>{" "}
+            di tab <strong className="text-slate-800">Kantong &amp; Trading</strong>{" "}
+            agar profit dari multi-paste otomatis tertampung ke tujuanmu.
+          </div>
+        )}
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-4">
           <button

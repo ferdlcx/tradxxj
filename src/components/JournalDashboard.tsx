@@ -222,6 +222,15 @@ export function JournalDashboard({
   const [primaryTab, setPrimaryTab] = useState<PrimaryTab>("pockets");
   const [tradingSubTab, setTradingSubTab] = useState<TradingSubTab>("home");
   const [vault, setVault] = useState(initialVault);
+  const [optimisticTrades, setOptimisticTrades] = useState<Trade[]>([]);
+
+  const trades = useMemo(() => {
+    if (optimisticTrades.length === 0) return initialTrades;
+    const seen = new Set(initialTrades.map((t) => t.id));
+    const extras = optimisticTrades.filter((t) => !seen.has(t.id));
+    if (extras.length === 0) return initialTrades;
+    return [...extras, ...initialTrades];
+  }, [initialTrades, optimisticTrades]);
 
   const openTradingSubTab = useCallback((sub: TradingSubTab) => {
     setPrimaryTab("pockets");
@@ -293,14 +302,14 @@ export function JournalDashboard({
   const analytics = useMemo(
     () =>
       computeDashboardAnalytics({
-        trades: initialTrades,
+        trades,
         accounts: initialAccounts,
         vouchers: initialVouchers,
         cashflows: initialCashflows,
         filterAccountId: selectedAccountId,
       }),
     [
-      initialTrades,
+      trades,
       initialAccounts,
       initialVouchers,
       initialCashflows,
@@ -311,12 +320,12 @@ export function JournalDashboard({
   const disciplineCounters = useMemo(
     () =>
       computeDisciplineCounters({
-        trades: initialTrades,
+        trades,
         totalRealEquity: analytics.totalRealEquity,
         plan: initialPlan,
         filterAccountId: selectedAccountId,
       }),
-    [initialTrades, analytics.totalRealEquity, initialPlan, selectedAccountId]
+    [trades, analytics.totalRealEquity, initialPlan, selectedAccountId]
   );
 
   // Portfolio Assets (Fiat & Crypto) + Realtime CoinGecko Market State
@@ -881,7 +890,7 @@ export function JournalDashboard({
   }, [activeTimerHabit, timerState.isRunning, liveTimerElapsedSec]);
 
   const sortedFilteredTrades = useMemo(() => {
-    const filtered = initialTrades.filter((t) => {
+    const filtered = trades.filter((t) => {
       if (selectedAccountId !== "all" && t.account_id !== selectedAccountId) {
         return false;
       }
@@ -913,7 +922,7 @@ export function JournalDashboard({
       }
       return sortDir === "asc" ? cmp : -cmp;
     });
-  }, [initialTrades, selectedAccountId, marginFilter, searchSymbol, sortField, sortDir]);
+  }, [trades, selectedAccountId, marginFilter, searchSymbol, sortField, sortDir]);
 
   const journalTrades = useMemo(() => {
     if (periodFilter === "all") return sortedFilteredTrades;
@@ -1217,8 +1226,8 @@ export function JournalDashboard({
   };
 
   const pocketBalances = useMemo(
-    () => computePocketBalances(vault, initialTrades),
-    [vault, initialTrades]
+    () => computePocketBalances(vault, trades),
+    [vault, trades]
   );
 
   const activeFocusPocket = useMemo(() => {
@@ -1232,6 +1241,49 @@ export function JournalDashboard({
   const activeFocusBalance = activeFocusPocket
     ? pocketBalances.byPocketId[activeFocusPocket.id] ?? null
     : null;
+
+  async function handleTradesInserted(
+    inserted: Trade[],
+    targetPocketId: string | null
+  ) {
+    if (inserted.length > 0) {
+      setOptimisticTrades((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const fresh = inserted.filter((t) => t && t.id && !seen.has(t.id));
+        return fresh.length > 0 ? [...fresh, ...prev] : prev;
+      });
+    }
+
+    const validTarget =
+      targetPocketId && vault.pockets.some((p) => p.id === targetPocketId)
+        ? targetPocketId
+        : null;
+
+    if (validTarget && inserted.length > 0) {
+      const nextMap: Record<string, string> = {
+        ...(vault.tradePocketMap ?? {}),
+      };
+      for (const tr of inserted) {
+        if (tr.id) {
+          nextMap[tr.id] = validTarget;
+        }
+      }
+      try {
+        await handleSaveVault({
+          ...vault,
+          tradePocketMap: nextMap,
+        });
+      } catch (err) {
+        setBannerMsg({
+          type: "err",
+          text:
+            err instanceof Error
+              ? err.message
+              : "Trade tersimpan, namun gagal mengaitkan ke kantong target.",
+        });
+      }
+    }
+  }
 
   async function handleCycleTradePocket(trade: Trade) {
     if (vault.pockets.length <= 1) return;
@@ -1281,8 +1333,8 @@ export function JournalDashboard({
         count:
           vault.pockets.length > 0
             ? vault.pockets.length
-            : initialTrades.length > 0
-              ? initialTrades.length
+            : trades.length > 0
+              ? trades.length
               : undefined,
         icon: Target,
       },
@@ -2094,7 +2146,7 @@ export function JournalDashboard({
               onSaveHabitsConfig={handleSaveHabitsConfig}
               notifPermission={notifPermission}
               onRequestNotifPermission={handleRequestNotifPermission}
-              trades={initialTrades}
+              trades={trades}
               accounts={initialAccounts}
               selectedAccountId={selectedAccountId}
               dailyTargetUsd={disciplineCounters.dailyTargetUsd}
@@ -2137,7 +2189,7 @@ export function JournalDashboard({
                   [
                     {
                       id: "home",
-                      label: `Kantong & History PnL (${initialTrades.length})`,
+                      label: `Kantong & History PnL (${trades.length})`,
                       icon: Target,
                     },
                     {
@@ -2229,7 +2281,7 @@ export function JournalDashboard({
                   {/* A. Named Goal Pockets + Daily Active Focus Picker + Non-Compounding Status */}
                   <GoalPocketsWorkspace
                     vault={vault}
-                    trades={initialTrades}
+                    trades={trades}
                     flatTradingCapitalUsd={disciplineCounters.effectiveCapital}
                     totalRealTradingPnlUsd={analytics.totalRealNetPnl}
                     usdToIdr={market.usdToIdr}
@@ -3117,8 +3169,18 @@ export function JournalDashboard({
             selectedAccountId !== "all" ? selectedAccountId : undefined
           }
           counters={disciplineCounters}
+          pockets={vault.pockets}
+          activePocketId={vault.activePocketId}
           onClose={() => setTradeModalOpen(false)}
-          onSaved={refreshData}
+          onSaved={async (result) => {
+            if (result?.insertedTrade) {
+              await handleTradesInserted(
+                [result.insertedTrade],
+                result.targetPocketId
+              );
+            }
+            refreshData();
+          }}
         />
       ) : null}
 
@@ -3126,13 +3188,21 @@ export function JournalDashboard({
         <CsvImportModal
           open={csvModalOpen}
           accounts={initialAccounts}
-          existingTrades={initialTrades}
+          existingTrades={trades}
           defaultAccountId={
             selectedAccountId !== "all" ? selectedAccountId : undefined
           }
           counters={disciplineCounters}
+          pockets={vault.pockets}
+          activePocketId={vault.activePocketId}
           onClose={() => setCsvModalOpen(false)}
-          onImported={(summaryMsg) => {
+          onImported={async (summaryMsg, result) => {
+            if (result?.insertedTrades && result.insertedTrades.length > 0) {
+              await handleTradesInserted(
+                result.insertedTrades,
+                result.targetPocketId
+              );
+            }
             if (summaryMsg) {
               setBannerMsg({ type: "ok", text: summaryMsg });
             }

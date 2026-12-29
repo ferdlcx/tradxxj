@@ -220,6 +220,25 @@ function parseDateFlexible(raw: unknown): {
       hasExplicitTime: true,
     };
   }
+  // Support YYYY-MM-DD HH:mm(:ss) or YYYY/MM/DD HH:mm(:ss) explicitly in local time
+  const ymd = str.match(
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/
+  );
+  if (ymd) {
+    const [, y, m, d, hh, mm, ss] = ymd;
+    const candidate = new Date(
+      Number(y),
+      Number(m) - 1,
+      Number(d),
+      hh ? Number(hh) : 0,
+      mm ? Number(mm) : 0,
+      ss ? Number(ss) : 0
+    );
+    if (!Number.isNaN(candidate.getTime())) {
+      return { iso: candidate.toISOString(), hasExplicitTime: true };
+    }
+  }
+
   // Support DD/MM/YYYY HH:mm(:ss)
   const dmy = str.match(
     /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?$/

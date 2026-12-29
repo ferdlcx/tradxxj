@@ -6,7 +6,9 @@ import { calculateDualPnl, estimateGrossPnlFromPrices } from "@/lib/pnl";
 import type {
   CexAccount,
   DisciplineCounters,
+  GoalPocket,
   MarginSource,
+  Trade,
   TradeSide,
   Voucher,
 } from "@/lib/types";
@@ -18,6 +20,7 @@ import {
   ChevronUp,
   Loader2,
   ShieldAlert,
+  Target,
 } from "lucide-react";
 
 const QUICK_PAIRS = [
@@ -32,11 +35,16 @@ const QUICK_PAIRS = [
 interface TradeModalProps {
   open: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (result?: {
+    insertedTrade?: Trade;
+    targetPocketId: string | null;
+  }) => void | Promise<void>;
   accounts: CexAccount[];
   vouchers: Voucher[];
   defaultAccountId?: string;
   counters?: DisciplineCounters;
+  pockets?: GoalPocket[];
+  activePocketId?: string | null;
 }
 
 const INPUT_CLASS =
@@ -50,11 +58,16 @@ export function TradeModal({
   vouchers,
   defaultAccountId,
   counters,
+  pockets = [],
+  activePocketId = null,
 }: TradeModalProps) {
   const initialAcc =
     accounts.find((a) => a.id === defaultAccountId) ?? accounts[0] ?? null;
 
   const [accountId, setAccountId] = useState(initialAcc?.id ?? "");
+  const [selectedPocketId, setSelectedPocketId] = useState(
+    activePocketId ?? pockets[0]?.id ?? ""
+  );
   const [symbol, setSymbol] = useState("BTC/USDT");
   const [side, setSide] = useState<TradeSide>("long");
   const [leverage, setLeverage] = useState("20");
@@ -230,7 +243,10 @@ export function TradeModal({
         throw new Error(json.error || "Gagal menyimpan trade");
       }
 
-      onSaved();
+      await onSaved({
+        insertedTrade: json.trade as Trade | undefined,
+        targetPocketId: selectedPocketId || null,
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Terjadi kesalahan");
@@ -838,6 +854,33 @@ export function TradeModal({
             className={INPUT_CLASS}
           />
         </div>
+
+        {pockets.length > 0 ? (
+          <div className="flex flex-col gap-2 rounded-lg border border-[#0F766E]/25 bg-[#F0FDFA] p-3 sm:flex-row sm:items-center sm:justify-between">
+            <label
+              htmlFor="tr-target-pocket"
+              className="flex items-center gap-2 text-xs font-semibold text-slate-900"
+            >
+              <Target
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-[#0F766E]"
+              />
+              <span>Masuk ke Kantong Target</span>
+            </label>
+            <select
+              id="tr-target-pocket"
+              value={selectedPocketId}
+              onChange={(e) => setSelectedPocketId(e.target.value)}
+              className="w-full sm:w-56 rounded-md border border-[#0F766E]/30 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            >
+              {pockets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} (Target ${p.targetUsd.toFixed(0)})
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-4">
           <button

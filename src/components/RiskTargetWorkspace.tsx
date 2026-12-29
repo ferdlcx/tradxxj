@@ -574,6 +574,13 @@ export function TargetGuardrailStrip({
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-slate-500">{p.subtitle}</p>
+                {p.key === "daily" &&
+                counters.todayTradeCount === 0 &&
+                counters.weekTradeCount > 0 ? (
+                  <p className="mt-0.5 text-[10px] text-[#0F766E]">
+                    Trade tanggal kemarin otomatis masuk Kantong Mingguan &amp; Kantong Target
+                  </p>
+                ) : null}
 
                 <div className="mt-2.5 tabular-nums">
                   <p className="font-display text-xl font-bold tracking-tight">

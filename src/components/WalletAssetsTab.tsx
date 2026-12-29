@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  computeWeightedSpotCost,
   evaluateAssetValuation,
   formatIdr,
   pickAssetColor,
@@ -43,6 +44,13 @@ function fmtUsd(val: number, withPlus = false): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: maxFrac,
   })}`;
+}
+
+function parseDecimalInput(raw: string): number {
+  const cleaned = raw.trim().replace(/\s+/g, "").replace(",", ".");
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
 }
 
 const INPUT_CLASS =
@@ -122,6 +130,9 @@ export function WalletAssetsTab({
   const [assetQtyInput, setAssetQtyInput] = useState("");
   const [assetLocation, setAssetLocation] = useState("");
   const [assetAvgBuyInput, setAssetAvgBuyInput] = useState("");
+  const [spotSaveMode, setSpotSaveMode] = useState<"overwrite" | "dca">(
+    "overwrite"
+  );
   const [assetSaving, setAssetSaving] = useState(false);
 
   // Live CoinGecko search
@@ -353,9 +364,59 @@ export function WalletAssetsTab({
     }
   }
 
+  const parsedAssetQty = Math.max(0, parseDecimalInput(assetQtyInput));
+  const parsedAssetAvgBuy = Math.max(0, parseDecimalInput(assetAvgBuyInput));
+
+  const matchedExistingSpotAsset = useMemo(() => {
+    if (assetKind !== "crypto") return null;
+    if (editingAssetId) {
+      return assets.find((a) => a.id === editingAssetId) ?? null;
+    }
+    const targetLoc = (assetLocation.trim() || "Spot Wallet").toLowerCase();
+    return (
+      assets.find(
+        (a) =>
+          a.kind === "crypto" &&
+          a.coinId.toLowerCase() === selectedCoinId.toLowerCase() &&
+          a.location.toLowerCase() === targetLoc
+      ) ?? null
+    );
+  }, [assetKind, editingAssetId, assets, assetLocation, selectedCoinId]);
+
+  const effectiveSpotPreview = useMemo(() => {
+    if (
+      assetKind === "crypto" &&
+      spotSaveMode === "dca" &&
+      matchedExistingSpotAsset &&
+      parsedAssetQty > 0
+    ) {
+      return computeWeightedSpotCost(
+        matchedExistingSpotAsset.quantity,
+        matchedExistingSpotAsset.avgBuyUsd ?? 0,
+        parsedAssetQty,
+        parsedAssetAvgBuy
+      );
+    }
+    return {
+      totalQty: parsedAssetQty,
+      newCostPrice: parsedAssetAvgBuy,
+    };
+  }, [
+    assetKind,
+    spotSaveMode,
+    matchedExistingSpotAsset,
+    parsedAssetQty,
+    parsedAssetAvgBuy,
+  ]);
+
   // Live preview of asset being added/edited
   const previewAssetValuation = useMemo(() => {
-    const qty = Math.max(0, Number(assetQtyInput) || 0);
+    const qty =
+      assetKind === "crypto" ? effectiveSpotPreview.totalQty : parsedAssetQty;
+    const avgCost =
+      assetKind === "crypto" && effectiveSpotPreview.newCostPrice > 0
+        ? effectiveSpotPreview.newCostPrice
+        : null;
     const tempAsset: PortfolioAsset =
       assetKind === "fiat"
         ? {
@@ -380,20 +441,20 @@ export function WalletAssetsTab({
             name: selectedName,
             quantity: qty,
             location: assetLocation || "Spot Wallet",
-            avgBuyUsd: Number(assetAvgBuyInput) > 0 ? Number(assetAvgBuyInput) : null,
+            avgBuyUsd: avgCost,
             color: pickAssetColor(selectedSymbol),
             updatedAt: "",
           };
     return evaluateAssetValuation(tempAsset, market);
   }, [
     assetKind,
-    assetQtyInput,
+    effectiveSpotPreview,
+    parsedAssetQty,
     selectedFiat,
     selectedCoinId,
     selectedSymbol,
     selectedName,
     assetLocation,
-    assetAvgBuyInput,
     market,
   ]);
 
@@ -416,6 +477,7 @@ export function WalletAssetsTab({
   function handleStartEditAsset(item: PortfolioAsset) {
     setEditingAssetId(item.id);
     setAssetKind(item.kind);
+    setSpotSaveMode("overwrite");
     if (item.kind === "fiat") {
       setSelectedFiat((item.symbol.toUpperCase() as FiatCurrencyCode) || "IDR");
     } else {
@@ -430,6 +492,7 @@ export function WalletAssetsTab({
 
   function handleCancelEditAsset() {
     setEditingAssetId(null);
+    setSpotSaveMode("overwrite");
     setAssetQtyInput("");
     setAssetLocation("");
     setAssetAvgBuyInput("");
@@ -437,7 +500,7 @@ export function WalletAssetsTab({
 
   async function handleSaveAsset(e: React.FormEvent) {
     e.preventDefault();
-    const qty = Number(assetQtyInput);
+    const qty = parseDecimalInput(assetQtyInput);
     if (!Number.isFinite(qty) || qty <= 0) return;
 
     setAssetSaving(true);
@@ -453,29 +516,47 @@ export function WalletAssetsTab({
         : selectedName;
       const location =
         assetLocation.trim() || (isFiat ? "Rekening / E-Wallet" : "Spot Wallet");
-      const avgBuyUsd =
-        !isFiat && Number(assetAvgBuyInput) > 0
-          ? Number(assetAvgBuyInput)
-          : null;
+      const rawAvgBuy = parseDecimalInput(assetAvgBuyInput);
+      const avgBuyUsd = !isFiat && rawAvgBuy > 0 ? rawAvgBuy : null;
 
       let nextList: PortfolioAsset[];
       if (editingAssetId) {
-        nextList = assets.map((a) =>
-          a.id === editingAssetId
-            ? {
-                ...a,
-                kind: assetKind,
-                coinId,
-                symbol,
-                name,
-                quantity: qty,
-                location,
-                avgBuyUsd,
-                color: pickAssetColor(symbol),
-                updatedAt: new Date().toISOString(),
-              }
-            : a
-        );
+        nextList = assets.map((a) => {
+          if (a.id !== editingAssetId) return a;
+          if (!isFiat && spotSaveMode === "dca") {
+            const weighted = computeWeightedSpotCost(
+              a.quantity,
+              a.avgBuyUsd ?? 0,
+              qty,
+              rawAvgBuy
+            );
+            return {
+              ...a,
+              kind: assetKind,
+              coinId,
+              symbol,
+              name,
+              quantity: weighted.totalQty,
+              location,
+              avgBuyUsd:
+                weighted.newCostPrice > 0 ? weighted.newCostPrice : a.avgBuyUsd,
+              color: pickAssetColor(symbol),
+              updatedAt: new Date().toISOString(),
+            };
+          }
+          return {
+            ...a,
+            kind: assetKind,
+            coinId,
+            symbol,
+            name,
+            quantity: qty,
+            location,
+            avgBuyUsd,
+            color: pickAssetColor(symbol),
+            updatedAt: new Date().toISOString(),
+          };
+        });
       } else {
         // Merge if exact same coinId + location exists, otherwise add new
         const existingIdx = assets.findIndex(
@@ -485,16 +566,32 @@ export function WalletAssetsTab({
             a.location.toLowerCase() === location.toLowerCase()
         );
         if (existingIdx >= 0) {
-          nextList = assets.map((a, idx) =>
-            idx === existingIdx
-              ? {
-                  ...a,
-                  quantity: qty,
-                  avgBuyUsd: avgBuyUsd ?? a.avgBuyUsd,
-                  updatedAt: new Date().toISOString(),
-                }
-              : a
-          );
+          nextList = assets.map((a, idx) => {
+            if (idx !== existingIdx) return a;
+            if (!isFiat && spotSaveMode === "dca") {
+              const weighted = computeWeightedSpotCost(
+                a.quantity,
+                a.avgBuyUsd ?? 0,
+                qty,
+                rawAvgBuy
+              );
+              return {
+                ...a,
+                quantity: weighted.totalQty,
+                avgBuyUsd:
+                  weighted.newCostPrice > 0
+                    ? weighted.newCostPrice
+                    : a.avgBuyUsd,
+                updatedAt: new Date().toISOString(),
+              };
+            }
+            return {
+              ...a,
+              quantity: qty,
+              avgBuyUsd: avgBuyUsd ?? a.avgBuyUsd,
+              updatedAt: new Date().toISOString(),
+            };
+          });
         } else {
           const newItem: PortfolioAsset = {
             id: `${symbol.toLowerCase()}-${Date.now().toString(36)}`,
@@ -517,9 +614,15 @@ export function WalletAssetsTab({
         onRefreshMarket([coinId]);
       }
       setEditingAssetId(null);
+      setSpotSaveMode("overwrite");
       setAssetQtyInput("");
       setAssetAvgBuyInput("");
-      onBannerMsg("ok", `Aset ${symbol} (${location}) berhasil disimpan.`);
+      onBannerMsg(
+        "ok",
+        !isFiat && spotSaveMode === "dca" && matchedExistingSpotAsset
+          ? `DCA ${symbol} (${location}) digabung — Cost Price diperbarui otomatis.`
+          : `Aset ${symbol} (${location}) berhasil disimpan.`
+      );
     } catch (err) {
       onBannerMsg(
         "err",
@@ -1444,9 +1547,49 @@ export function WalletAssetsTab({
                 </div>
               )}
 
-              {/* Quantity + Location + Optional Avg Buy */}
+              {/* Mode Simpan & Quantity + Location + Cost Price */}
+              {assetKind === "crypto" && matchedExistingSpotAsset ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px]">
+                  <span className="text-slate-600 tabular-nums">
+                    Saldo {matchedExistingSpotAsset.symbol} saat ini:{" "}
+                    <strong className="text-slate-900">
+                      {matchedExistingSpotAsset.quantity.toLocaleString("en-US", {
+                        maximumFractionDigits: 8,
+                      })}
+                    </strong>
+                    {matchedExistingSpotAsset.avgBuyUsd
+                      ? ` • Cost Price ${fmtUsd(matchedExistingSpotAsset.avgBuyUsd)}`
+                      : ""}
+                  </span>
+                  <div className="inline-flex rounded-md bg-white p-0.5 ring-1 ring-inset ring-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setSpotSaveMode("overwrite")}
+                      className={`cursor-pointer rounded px-2 py-0.5 font-semibold transition-colors ${
+                        spotSaveMode === "overwrite"
+                          ? "bg-[#0F766E] text-white"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Set / Timpa Saldo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSpotSaveMode("dca")}
+                      className={`cursor-pointer rounded px-2 py-0.5 font-semibold transition-colors ${
+                        spotSaveMode === "dca"
+                          ? "bg-[#0F766E] text-white"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Tambah Beli / DCA
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               <div
-                className={`grid grid-cols-1 gap-2.5 ${
+                className={`grid grid-cols-1 gap-3 ${
                   assetKind === "crypto" ? "sm:grid-cols-3" : "sm:grid-cols-2"
                 }`}
               >
@@ -1457,13 +1600,14 @@ export function WalletAssetsTab({
                   >
                     {assetKind === "fiat"
                       ? `Saldo (${selectedFiat})`
-                      : `Jumlah Koin (${selectedSymbol})`}
+                      : spotSaveMode === "dca" && matchedExistingSpotAsset
+                        ? `Beli Tambah (${selectedSymbol})`
+                        : `Jumlah Koin (${selectedSymbol})`}
                   </label>
                   <input
                     id="asset-qty-input"
-                    type="number"
-                    step="any"
-                    min="0.00000001"
+                    type="text"
+                    inputMode="decimal"
                     required
                     value={assetQtyInput}
                     onChange={(e) => setAssetQtyInput(e.target.value)}
@@ -1472,7 +1616,7 @@ export function WalletAssetsTab({
                         ? selectedFiat === "IDR"
                           ? "2500000"
                           : "250"
-                        : "0.025"
+                        : "1.75791656"
                     }
                     className={`${INPUT_CLASS} font-semibold tabular-nums`}
                   />
@@ -1507,16 +1651,17 @@ export function WalletAssetsTab({
                       htmlFor="asset-avg-buy"
                       className="block text-xs font-medium text-slate-700 mb-1"
                     >
-                      Avg Beli $ (Opsional)
+                      {spotSaveMode === "dca" && matchedExistingSpotAsset
+                        ? "Harga Beli Baru ($)"
+                        : "Cost Price ($/koin)"}
                     </label>
                     <input
                       id="asset-avg-buy"
-                      type="number"
-                      step="any"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
                       value={assetAvgBuyInput}
                       onChange={(e) => setAssetAvgBuyInput(e.target.value)}
-                      placeholder="Hitung floating PnL"
+                      placeholder="Contoh: 65.2"
                       className={`${INPUT_CLASS} tabular-nums`}
                     />
                   </div>
@@ -1524,25 +1669,98 @@ export function WalletAssetsTab({
               </div>
 
               {/* Live Realtime Valuation Preview Box */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F0FDFA] px-3 py-2 text-xs text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20 tabular-nums">
-                <span>
-                  {assetKind === "crypto"
-                    ? `Harga Live ${selectedSymbol}: ${fmtUsd(
-                        previewAssetValuation.unitPriceUsd
-                      )} (${formatIdr(previewAssetValuation.unitPriceIdr)})`
-                    : `Kurs ${selectedFiat}: ${fmtUsd(
-                        previewAssetValuation.unitPriceUsd
-                      )}`}
-                </span>
-                <strong className="font-semibold">
-                  Nilai: {formatIdr(previewAssetValuation.valueIdr)} (
-                  {fmtUsd(previewAssetValuation.valueUsd)})
-                </strong>
-              </div>
+              {assetKind === "crypto" ? (
+                <div className="rounded-lg bg-[#F0FDFA] p-3 text-xs text-slate-800 ring-1 ring-inset ring-[#0F766E]/20 space-y-2 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#0F766E]">
+                    <span>
+                      {previewAssetValuation.priceUnavailable
+                        ? `Harga live ${selectedSymbol} belum termuat`
+                        : `Harga Live ${selectedSymbol}: ${fmtUsd(
+                            previewAssetValuation.unitPriceUsd
+                          )} (${formatIdr(previewAssetValuation.unitPriceIdr)})`}
+                    </span>
+                    {spotSaveMode === "dca" &&
+                    matchedExistingSpotAsset &&
+                    parsedAssetQty > 0 ? (
+                      <span className="font-semibold">
+                        Total baru:{" "}
+                        {effectiveSpotPreview.totalQty.toLocaleString("en-US", {
+                          maximumFractionDigits: 8,
+                        })}{" "}
+                        {selectedSymbol} • Cost{" "}
+                        {fmtUsd(effectiveSpotPreview.newCostPrice)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 pt-1 border-t border-[#0F766E]/15">
+                    <div>
+                      <p className="text-[10px] text-slate-500">
+                        Modal Beli (Cost Basis)
+                      </p>
+                      <p className="font-semibold text-slate-900">
+                        {previewAssetValuation.costBasisUsd !== null
+                          ? fmtUsd(previewAssetValuation.costBasisUsd)
+                          : "—"}
+                      </p>
+                      {previewAssetValuation.costBasisUsd !== null ? (
+                        <p className="text-[10px] text-slate-500">
+                          {formatIdr(previewAssetValuation.costBasisUsd * usdToIdr)}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500">
+                        Nilai Live Sekarang
+                      </p>
+                      <p className="font-semibold text-slate-900">
+                        {previewAssetValuation.priceUnavailable
+                          ? "Belum termuat"
+                          : fmtUsd(previewAssetValuation.valueUsd)}
+                      </p>
+                      {!previewAssetValuation.priceUnavailable ? (
+                        <p className="text-[10px] text-slate-500">
+                          {formatIdr(previewAssetValuation.valueIdr)}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500">
+                        Unrealized PnL
+                      </p>
+                      {previewAssetValuation.unrealizedPnlUsd !== null ? (
+                        <p
+                          className={`font-semibold ${
+                            previewAssetValuation.unrealizedPnlUsd >= 0
+                              ? "text-emerald-700"
+                              : "text-red-700"
+                          }`}
+                        >
+                          {fmtUsd(previewAssetValuation.unrealizedPnlUsd, true)}
+                          {previewAssetValuation.unrealizedPnlPct !== null
+                            ? ` (${previewAssetValuation.unrealizedPnlPct >= 0 ? "+" : ""}${previewAssetValuation.unrealizedPnlPct.toFixed(2)}%)`
+                            : ""}
+                        </p>
+                      ) : (
+                        <p className="font-semibold text-slate-400">—</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F0FDFA] px-3 py-2 text-xs text-[#0F766E] ring-1 ring-inset ring-[#0F766E]/20 tabular-nums">
+                  <span>
+                    Kurs {selectedFiat}: {fmtUsd(previewAssetValuation.unitPriceUsd)}
+                  </span>
+                  <strong className="font-semibold">
+                    Nilai: {formatIdr(previewAssetValuation.valueIdr)} (
+                    {fmtUsd(previewAssetValuation.valueUsd)})
+                  </strong>
+                </div>
+              )}
 
               <button
                 type="submit"
-                disabled={assetSaving || !(Number(assetQtyInput) > 0)}
+                disabled={assetSaving || !(parsedAssetQty > 0)}
                 className="cursor-pointer flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] py-2.5 text-xs font-semibold text-white hover:bg-[#115E59] disabled:opacity-45 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
               >
                 {assetSaving ? (
@@ -1554,7 +1772,13 @@ export function WalletAssetsTab({
                   <Plus aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
                 <span>
-                  {editingAssetId ? "Simpan Perubahan Saldo" : "Simpan ke Aset Terkini"}
+                  {assetKind === "crypto" &&
+                  spotSaveMode === "dca" &&
+                  matchedExistingSpotAsset
+                    ? `Gabung Beli / DCA ${selectedSymbol}`
+                    : editingAssetId
+                      ? "Simpan Perubahan Saldo"
+                      : "Simpan ke Aset Terkini"}
                 </span>
               </button>
             </form>
@@ -1620,7 +1844,11 @@ export function WalletAssetsTab({
                             {asset.kind === "crypto" ? (
                               <>
                                 <span>•</span>
-                                <span>Harga {fmtUsd(row.unitPriceUsd)}</span>
+                                <span>
+                                  {row.priceUnavailable
+                                    ? "Harga live belum termuat"
+                                    : `Harga ${fmtUsd(row.unitPriceUsd)}`}
+                                </span>
                                 {row.change24hPct !== null ? (
                                   <span
                                     className={`inline-flex items-center gap-0.5 font-medium ${
@@ -1649,28 +1877,52 @@ export function WalletAssetsTab({
                               </>
                             ) : null}
                           </div>
+
+                          {asset.kind === "crypto" &&
+                          asset.avgBuyUsd !== null &&
+                          asset.avgBuyUsd > 0 &&
+                          row.costBasisUsd !== null ? (
+                            <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
+                              Cost Price:{" "}
+                              <strong className="font-medium text-slate-700">
+                                {fmtUsd(asset.avgBuyUsd)}
+                              </strong>{" "}
+                              • Modal:{" "}
+                              <strong className="font-medium text-slate-700">
+                                {fmtUsd(row.costBasisUsd)}
+                              </strong>
+                            </p>
+                          ) : null}
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2.5 ml-auto">
                         <div className="text-right tabular-nums">
                           <p className="font-display text-sm font-semibold text-slate-900">
-                            {fmtPrimary(row.valueUsd)}
+                            {row.priceUnavailable
+                              ? "Harga —"
+                              : fmtPrimary(row.valueUsd)}
                           </p>
                           <p className="text-[11px] text-slate-500">
-                            {fmtSecondary(row.valueUsd)}
-                            {row.unrealizedPnlUsd !== null ? (
-                              <span
-                                className={`ml-1.5 font-medium ${
-                                  row.unrealizedPnlUsd >= 0
-                                    ? "text-emerald-700"
-                                    : "text-red-700"
-                                }`}
-                              >
-                                ({fmtUsd(row.unrealizedPnlUsd, true)})
-                              </span>
-                            ) : null}
+                            {row.priceUnavailable
+                              ? "Muat ulang harga"
+                              : fmtSecondary(row.valueUsd)}
                           </p>
+                          {row.unrealizedPnlUsd !== null ? (
+                            <p
+                              className={`text-[11px] font-semibold ${
+                                row.unrealizedPnlUsd >= 0
+                                  ? "text-emerald-700"
+                                  : "text-red-700"
+                              }`}
+                            >
+                              Unrealized PnL:{" "}
+                              {fmtUsd(row.unrealizedPnlUsd, true)}
+                              {row.unrealizedPnlPct !== null
+                                ? ` (${row.unrealizedPnlPct >= 0 ? "+" : ""}${row.unrealizedPnlPct.toFixed(2)}%)`
+                                : ""}
+                            </p>
+                          ) : null}
                         </div>
 
                         <div className="flex items-center gap-1">
