@@ -2052,14 +2052,14 @@ export function JournalDashboard({
       {/* Main Independent Scroll Surface */}
       <main className="overflow-y-auto p-4 pb-24 md:p-6 md:pb-8 lg:p-8">
         <div className="mx-auto max-w-[1400px] space-y-6">
-          {/* Status / Error Banner */}
+          {/* Status / Error Floating Toast (always visible on mobile & desktop) */}
           {bannerMsg ? (
             <div
-              role="status"
-              className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
+              role={bannerMsg.type === "err" ? "alert" : "status"}
+              className={`fixed bottom-20 inset-x-4 z-40 md:bottom-6 md:right-6 md:left-auto md:max-w-md flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium shadow-lg ${
                 bannerMsg.type === "ok"
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                  : "border-red-200 bg-red-50 text-red-700"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                  : "border-red-200 bg-red-50 text-red-800"
               }`}
             >
               <span>{bannerMsg.text}</span>
@@ -2067,7 +2067,7 @@ export function JournalDashboard({
                 type="button"
                 onClick={() => setBannerMsg(null)}
                 aria-label="Tutup pesan status"
-                className="cursor-pointer rounded-sm p-1 text-current hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                className="cursor-pointer shrink-0 rounded-sm p-1 text-current hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
               >
                 <X aria-hidden="true" className="h-3.5 w-3.5" />
               </button>

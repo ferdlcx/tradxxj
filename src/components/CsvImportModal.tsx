@@ -227,8 +227,17 @@ export function CsvImportModal({
       const insertedTrades = Array.isArray(json.trades)
         ? (json.trades as Trade[])
         : [];
+      if (insertedTrades.length === 0) {
+        setError(
+          skippedTotal > 0
+            ? `0 trade tersimpan (${skippedTotal} baris sudah ada di database / dilewati).`
+            : "0 trade tersimpan. Silakan coba lagi atau periksa data baris."
+        );
+        return;
+      }
+
       const targetPocket = pockets.find((p) => p.id === selectedPocketId);
-      if (targetPocket && insertedTrades.length > 0) {
+      if (targetPocket) {
         msgParts.push(`masuk ke "${targetPocket.name}"`);
       }
 
@@ -252,15 +261,6 @@ export function CsvImportModal({
       subtitle="Konversi otomatis baris multi-CEX, salin-tempel tabel histori exchange, atau file CSV dengan deduplikasi 3 lapis."
       maxWidthClass="max-w-3xl"
     >
-      {error ? (
-        <div
-          role="alert"
-          className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
-        >
-          {error}
-        </div>
-      ) : null}
-
       {counters && counters.dailyRrReminder.kind !== "none" ? (
         <div className="mb-4">
           <DailyRrReminderBanner counters={counters} />
@@ -645,6 +645,15 @@ export function CsvImportModal({
             agar profit dari multi-paste otomatis tertampung ke tujuanmu.
           </div>
         )}
+
+        {error ? (
+          <div
+            role="alert"
+            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+          >
+            {error}
+          </div>
+        ) : null}
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-4">
           <button

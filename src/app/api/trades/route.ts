@@ -87,11 +87,21 @@ export async function POST(request: Request) {
           .select("id")
           .single();
 
-        if (!createAccErr && newAcc) {
-          accountIdByExchange.set(exSlug, newAcc.id);
-          validAccountIds.add(newAcc.id);
-          autoCreatedAccounts++;
+        if (createAccErr || !newAcc) {
+          metric("journal.trades_saved", 1, { source: "csv", outcome: "error" });
+          return NextResponse.json(
+            {
+              error: `Gagal membuat akun ${preset.name}: ${
+                createAccErr?.message || "Respons kosong dari database"
+              }`,
+            },
+            { status: 400 }
+          );
         }
+
+        accountIdByExchange.set(exSlug, newAcc.id);
+        validAccountIds.add(newAcc.id);
+        autoCreatedAccounts++;
       }
 
       // Deduplicate externalTradeIds inside request payload itself
@@ -178,20 +188,87 @@ export async function POST(request: Request) {
         });
       }
 
-      const { data, error } = await supabase
-        .from("trades")
-        .upsert(rowsToUpsert, {
-          onConflict: "account_id,external_trade_id",
-          ignoreDuplicates: true,
-        })
-        .select("*");
-
-      if (error) {
+      if (rowsToUpsert.length === 0) {
         metric("journal.trades_saved", 1, { source: "csv", outcome: "error" });
-        return NextResponse.json({ error: error.message }, { status: 400 });
+        return NextResponse.json(
+          { error: "Gagal mencocokkan akun CEX untuk baris trade." },
+          { status: 400 }
+        );
       }
 
-      const insertedCount = data?.length ?? 0;
+      // Server-side explicit dedupe (avoids Postgres 42P10 when unique index is partial or missing)
+      const candidateExtIds = Array.from(
+        new Set(
+          rowsToUpsert
+            .map((r) => String(r.external_trade_id || ""))
+            .filter(Boolean)
+        )
+      );
+      const existingKeys = new Set<string>();
+      if (candidateExtIds.length > 0) {
+        const { data: existingRows, error: checkErr } = await supabase
+          .from("trades")
+          .select("account_id, external_trade_id")
+          .eq("user_id", userId)
+          .in("external_trade_id", candidateExtIds);
+
+        if (checkErr) {
+          metric("journal.trades_saved", 1, { source: "csv", outcome: "error" });
+          return NextResponse.json({ error: checkErr.message }, { status: 400 });
+        }
+
+        for (const row of existingRows ?? []) {
+          if (row.account_id && row.external_trade_id) {
+            existingKeys.add(`${row.account_id}::${row.external_trade_id}`);
+          }
+        }
+      }
+
+      const rowsToInsert = rowsToUpsert.filter(
+        (r) => !existingKeys.has(`${r.account_id}::${r.external_trade_id}`)
+      );
+
+      let insertedRows: Array<Record<string, unknown>> = [];
+      if (rowsToInsert.length > 0) {
+        const { data: batchInserted, error: insertErr } = await supabase
+          .from("trades")
+          .insert(rowsToInsert)
+          .select("*");
+
+        if (!insertErr) {
+          insertedRows = batchInserted ?? [];
+        } else if (insertErr.code === "23505") {
+          // Concurrent duplicate race: insert row-by-row skipping 23505 conflicts
+          for (const row of rowsToInsert) {
+            const { data: oneRow, error: oneErr } = await supabase
+              .from("trades")
+              .insert(row)
+              .select("*")
+              .single();
+
+            if (!oneErr && oneRow) {
+              insertedRows.push(oneRow);
+            } else if (oneErr && oneErr.code !== "23505") {
+              metric("journal.trades_saved", 1, {
+                source: "csv",
+                outcome: "error",
+              });
+              return NextResponse.json(
+                { error: oneErr.message },
+                { status: 400 }
+              );
+            }
+          }
+        } else {
+          metric("journal.trades_saved", 1, { source: "csv", outcome: "error" });
+          return NextResponse.json(
+            { error: insertErr.message },
+            { status: 400 }
+          );
+        }
+      }
+
+      const insertedCount = insertedRows.length;
       const skippedCount = Math.max(0, body.trades.length - insertedCount);
 
       metric("journal.trades_saved", Math.max(1, insertedCount), {
@@ -200,7 +277,7 @@ export async function POST(request: Request) {
       });
 
       return NextResponse.json({
-        trades: data ?? [],
+        trades: insertedRows,
         count: insertedCount,
         skippedDuplicates: skippedCount,
         autoCreatedAccounts,

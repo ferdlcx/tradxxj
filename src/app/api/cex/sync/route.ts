@@ -128,19 +128,60 @@ export async function POST(request: Request) {
         };
       });
 
-      const { data: inserted, error: upsertErr } = await supabase
-        .from("trades")
-        .upsert(rows, {
-          onConflict: "account_id,external_trade_id",
-          ignoreDuplicates: true,
-        })
-        .select("id");
+      const candidateExtIds = Array.from(
+        new Set(
+          rows.map((r) => String(r.external_trade_id || "")).filter(Boolean)
+        )
+      );
+      const existingKeys = new Set<string>();
+      if (candidateExtIds.length > 0) {
+        const { data: existingRows, error: checkErr } = await supabase
+          .from("trades")
+          .select("account_id, external_trade_id")
+          .eq("user_id", userId)
+          .eq("account_id", accountId)
+          .in("external_trade_id", candidateExtIds);
 
-      if (upsertErr) {
-        throw new Error(upsertErr.message);
+        if (checkErr) {
+          throw new Error(checkErr.message);
+        }
+        for (const row of existingRows ?? []) {
+          if (row.account_id && row.external_trade_id) {
+            existingKeys.add(`${row.account_id}::${row.external_trade_id}`);
+          }
+        }
       }
 
-      importedCount = inserted?.length ?? 0;
+      const rowsToInsert = rows.filter(
+        (r) => !existingKeys.has(`${r.account_id}::${r.external_trade_id}`)
+      );
+
+      if (rowsToInsert.length > 0) {
+        const { data: inserted, error: insertErr } = await supabase
+          .from("trades")
+          .insert(rowsToInsert)
+          .select("id");
+
+        if (!insertErr) {
+          importedCount = inserted?.length ?? 0;
+        } else if (insertErr.code === "23505") {
+          for (const row of rowsToInsert) {
+            const { data: oneRow, error: oneErr } = await supabase
+              .from("trades")
+              .insert(row)
+              .select("id")
+              .single();
+
+            if (!oneErr && oneRow) {
+              importedCount++;
+            } else if (oneErr && oneErr.code !== "23505") {
+              throw new Error(oneErr.message);
+            }
+          }
+        } else {
+          throw new Error(insertErr.message);
+        }
+      }
     }
 
     const syncedIso = new Date().toISOString();
