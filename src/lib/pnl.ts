@@ -6,6 +6,7 @@ import type {
   DisciplineCounters,
   EquityPoint,
   ExchangeSummary,
+  HybridGuardrailConfig,
   MarginSource,
   TargetPeriodKey,
   TargetPeriodStatus,
@@ -31,43 +32,90 @@ function clamp(val: number, min: number, max: number): number {
 
 export const DAYS_PER_WEEK = 7;
 export const DAYS_PER_MONTH = 30;
+export const WEEKS_PER_MONTH = DAYS_PER_MONTH / DAYS_PER_WEEK;
 
 /**
- * Automatically derives Daily (1d), Weekly (7d), and Monthly (30d) target values
- * from whichever single period the user entered.
+ * Automatically derives Daily (per active trading day), Weekly (7d calendar),
+ * and Monthly (30d) target values from whichever single period the user entered.
  */
 export function deriveAutoTargets(
   source: TargetPeriodKey,
-  rawValue: number
+  rawValue: number,
+  activeDaysPerWeek = 4
 ): { daily: number; weekly: number; monthly: number } {
   const safe = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
+  const activeDays = clamp(Math.round(Number(activeDaysPerWeek) || 4), 1, 7);
   if (safe === 0) {
     return { daily: 0, weekly: 0, monthly: 0 };
   }
   switch (source) {
-    case "daily":
+    case "daily": {
+      const weekly = safe * activeDays;
       return {
         daily: safe,
-        weekly: safe * DAYS_PER_WEEK,
-        monthly: safe * DAYS_PER_MONTH,
+        weekly,
+        monthly: weekly * WEEKS_PER_MONTH,
       };
+    }
     case "weekly": {
-      const daily = safe / DAYS_PER_WEEK;
       return {
-        daily,
+        daily: safe / activeDays,
         weekly: safe,
-        monthly: daily * DAYS_PER_MONTH,
+        monthly: safe * WEEKS_PER_MONTH,
       };
     }
     case "monthly": {
-      const daily = safe / DAYS_PER_MONTH;
+      const weekly = safe / WEEKS_PER_MONTH;
       return {
-        daily,
-        weekly: daily * DAYS_PER_WEEK,
+        daily: weekly / activeDays,
+        weekly,
         monthly: safe,
       };
     }
   }
+}
+
+/**
+ * Derives daily/weekly/monthly profit targets & safe momentum loss guardrails
+ * from a goal pocket's dollar target and deadline horizon (in calendar days).
+ */
+export function deriveTargetsFromHorizon(
+  targetUsd: number,
+  horizonDays: number,
+  activeDaysPerWeek = 4
+): {
+  daily: number;
+  weekly: number;
+  monthly: number;
+  recommendedMaxLossPerTrade: number;
+  recommendedDailyMaxLoss: number;
+  recommendedWeeklyMaxLoss: number;
+} {
+  const safeTarget = Math.max(0, Number(targetUsd) || 0);
+  const safeDays = clamp(Math.round(Number(horizonDays) || 30), 1, 365);
+  const activeDays = clamp(Math.round(Number(activeDaysPerWeek) || 4), 1, 7);
+  const weeks = Math.max(1 / 7, safeDays / DAYS_PER_WEEK);
+
+  const weekly = round2(safeTarget / weeks);
+  const daily = round2(weekly / activeDays);
+  const monthly = round2((safeTarget / safeDays) * DAYS_PER_MONTH);
+
+  const recommendedDailyMaxLoss = round2(Math.max(1, daily * 0.6));
+  const recommendedMaxLossPerTrade = round2(
+    Math.max(0.5, recommendedDailyMaxLoss / 2)
+  );
+  const recommendedWeeklyMaxLoss = round2(
+    Math.max(2, recommendedDailyMaxLoss * 2.5)
+  );
+
+  return {
+    daily,
+    weekly,
+    monthly,
+    recommendedMaxLossPerTrade,
+    recommendedDailyMaxLoss,
+    recommendedWeeklyMaxLoss,
+  };
 }
 
 export const DEFAULT_TRADING_PLAN: TradingPlan = {
@@ -545,8 +593,20 @@ export function computeDisciplineCounters(params: {
   totalRealEquity: number;
   plan?: TradingPlan | null;
   filterAccountId?: string;
+  guardrailConfig?: HybridGuardrailConfig | null;
 }): DisciplineCounters {
   const plan = params.plan ?? DEFAULT_TRADING_PLAN;
+  const guardrailMode = params.guardrailConfig?.mode ?? "hybrid";
+  const targetHorizonDays = clamp(
+    Math.round(Number(params.guardrailConfig?.targetHorizonDays) || 30),
+    1,
+    365
+  );
+  const activeTradingDaysPerWeek = clamp(
+    Math.round(Number(params.guardrailConfig?.activeTradingDaysPerWeek) || 4),
+    1,
+    7
+  );
   const filteredTrades = (
     params.filterAccountId && params.filterAccountId !== "all"
       ? params.trades.filter((t) => t.account_id === params.filterAccountId)
@@ -571,6 +631,12 @@ export function computeDisciplineCounters(params: {
 
   const dailyMaxLossR = Math.max(0.1, Number(plan.daily_max_loss_r) || 2);
   const dailyMaxLossUsd = round2(rawOneRUsd * dailyMaxLossR);
+  const weeklyMaxLossUsd =
+    params.guardrailConfig?.weeklyMaxLossUsd !== null &&
+    params.guardrailConfig?.weeklyMaxLossUsd !== undefined &&
+    Number(params.guardrailConfig.weeklyMaxLossUsd) > 0
+      ? round2(Number(params.guardrailConfig.weeklyMaxLossUsd))
+      : round2(dailyMaxLossUsd * 2.5);
 
   const rawWeeklyPct = Math.max(0, Number(plan.weekly_target_pct) || 10.5);
   const weeklyTargetUsd =
@@ -596,11 +662,11 @@ export function computeDisciplineCounters(params: {
       ? round2((monthlyTargetUsd / effectiveCapital) * 100)
       : round2(rawMonthlyPct);
 
-  const dailyTargetUsd = round2(weeklyTargetUsd / DAYS_PER_WEEK);
+  const dailyTargetUsd = round2(weeklyTargetUsd / activeTradingDaysPerWeek);
   const dailyTargetPct =
     effectiveCapital > 0
       ? round2((dailyTargetUsd / effectiveCapital) * 100)
-      : round2(weeklyTargetPct / DAYS_PER_WEEK);
+      : round2(weeklyTargetPct / activeTradingDaysPerWeek);
 
   // Calendar boundaries in user's local timezone
   const now = new Date();
@@ -620,7 +686,7 @@ export function computeDisciplineCounters(params: {
   const isoDay = dayOfWeek === 0 ? 7 : dayOfWeek; // 1=Mon .. 7=Sun
   const weekDaysLeft = Math.max(1, 8 - isoDay);
 
-  const weekStart = new Date(
+  const weekStartDate = new Date(
     now.getFullYear(),
     now.getMonth(),
     now.getDate() - diffToMonday,
@@ -628,7 +694,11 @@ export function computeDisciplineCounters(params: {
     0,
     0,
     0
-  ).getTime();
+  );
+  const weekStart = weekStartDate.getTime();
+  const localWeekKey = `${weekStartDate.getFullYear()}-${String(
+    weekStartDate.getMonth() + 1
+  ).padStart(2, "0")}-${String(weekStartDate.getDate()).padStart(2, "0")}`;
 
   const monthStart = new Date(
     now.getFullYear(),
@@ -766,6 +836,21 @@ export function computeDisciplineCounters(params: {
   const isDailyTargetRrExceeded =
     dailyTargetUsd > 0 && roundedTodayPnl >= dailyTargetUsd;
 
+  const weeklyBufferRemainingUsd = round2(
+    Math.max(0, weeklyMaxLossUsd + Math.min(0, roundedWeekPnl))
+  );
+  const weeklyLossUsedPct =
+    weeklyMaxLossUsd > 0 && roundedWeekPnl < 0
+      ? Math.min(
+          100,
+          Math.round((Math.abs(roundedWeekPnl) / weeklyMaxLossUsd) * 100)
+        )
+      : 0;
+  const isWeeklyLockedOut =
+    weeklyMaxLossUsd > 0 && roundedWeekPnl <= -weeklyMaxLossUsd;
+  const isWeeklyTargetExceeded =
+    weeklyTargetUsd > 0 && roundedWeekPnl >= weeklyTargetUsd;
+
   const dailyProgressPct = computeProgressPct(roundedTodayPnl, dailyTargetUsd);
   const weeklyProgressPct = computeProgressPct(roundedWeekPnl, weeklyTargetUsd);
   const monthlyProgressPct = computeProgressPct(
@@ -805,6 +890,7 @@ export function computeDisciplineCounters(params: {
     targetUsd: weeklyTargetUsd,
     progressPct: weeklyProgressPct,
     tradeCount: weekTradeCount,
+    isLockedOut: isWeeklyLockedOut,
   });
 
   const monthlyStatus = resolvePeriodStatus({
@@ -820,6 +906,7 @@ export function computeDisciplineCounters(params: {
   ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const halfRUsd = round2(oneRUsd * 0.5);
   const worstLossUsd = round2(Math.abs(todayWorstTradeR * oneRUsd));
+  const acctScope = params.filterAccountId ?? "all";
 
   let dailyRrReminder: DailyRrReminder = {
     kind: "none",
@@ -831,18 +918,50 @@ export function computeDisciplineCounters(params: {
     actionHint: "",
   };
 
-  if (isDailyLockedOut) {
+  if (isWeeklyLockedOut) {
+    dailyRrReminder = {
+      kind: "weekly_max_loss_exceeded",
+      shouldAutoPopup: true,
+      severity: "danger",
+      ackKey: `${localWeekKey}:weekly_max_loss_exceeded:${acctScope}`,
+      title: `STOP MINGGU INI! Batas Rugi Mingguan (-$${weeklyMaxLossUsd.toFixed(2)}) Terlewati`,
+      message: `Rugi uang asli minggu ini sudah -$${Math.abs(roundedWeekPnl).toFixed(2)}, melewati batas aman mingguan -$${weeklyMaxLossUsd.toFixed(2)}.`,
+      actionHint:
+        "Wajib istirahat trading uang asli sampai Senin depan agar modal kerja tetap aman. Evaluasi jurnal dulu sebelum masuk lagi.",
+    };
+  } else if (isDailyLockedOut) {
     dailyRrReminder = {
       kind: "max_loss_rr_exceeded",
       shouldAutoPopup: true,
       severity: "danger",
-      ackKey: `${localDateKey}:max_loss_rr_exceeded:${params.filterAccountId ?? "all"}`,
-      title: `Reminder Otomatis Jurnal: Batas Rugi Harian (-$${dailyMaxLossUsd.toFixed(2)}) Terlewati`,
-      message: `Rugi uang asli hari ini sudah -$${Math.abs(roundedTodayPnl).toFixed(2)}, melewati batas aman harian -$${dailyMaxLossUsd.toFixed(2)}.`,
+      ackKey: `${localDateKey}:max_loss_rr_exceeded:${acctScope}`,
+      title: `STOP HARI INI! Batas Rugi Harian (-$${dailyMaxLossUsd.toFixed(2)}) Terlewati`,
+      message: `Rugi uang asli hari ini sudah -$${Math.abs(roundedTodayPnl).toFixed(2)} (sisa jatah aman mingguan tinggal $${weeklyBufferRemainingUsd.toFixed(2)}).`,
       actionHint:
-        "Wajib hentikan trading uang asli hari ini agar tidak balas dendam (revenge trade). Jika tetap ingin entry, gunakan akun Voucher / Bonus saja.",
+        "Tutup chart hari ini agar tidak balas dendam (revenge trade). Tunggu momentum baru besok.",
     };
-  } else if (isDailyTargetRrExceeded) {
+  } else if (
+    isWeeklyTargetExceeded &&
+    (guardrailMode === "hybrid" || guardrailMode === "weekly")
+  ) {
+    const surplusTxt =
+      weeklySurplusUsd > 0
+        ? ` (surplus +$${weeklySurplusUsd.toFixed(2)} di atas target)`
+        : "";
+    dailyRrReminder = {
+      kind: "weekly_target_exceeded",
+      shouldAutoPopup: true,
+      severity: "positive",
+      ackKey: `${localWeekKey}:weekly_target_exceeded:${acctScope}`,
+      title: `CUKUP MINGGU INI! Target Mingguan (+$${weeklyTargetUsd.toFixed(2)}) Tercapai!`,
+      message: `Profit uang asli minggu ini sudah +$${roundedWeekPnl.toFixed(2)} dari target mingguan +$${weeklyTargetUsd.toFixed(2)}${surplusTxt}.`,
+      actionHint:
+        "Stop trading & amankan profit ke Kantong Target / tarik IDR agar hasil minggu ini tidak balik terkikis overtrade!",
+    };
+  } else if (
+    isDailyTargetRrExceeded &&
+    (guardrailMode === "hybrid" || guardrailMode === "daily")
+  ) {
     const surplusTxt =
       dailySurplusUsd > 0
         ? ` (surplus +$${dailySurplusUsd.toFixed(2)} di atas target)`
@@ -851,17 +970,27 @@ export function computeDisciplineCounters(params: {
       kind: "target_rr_exceeded",
       shouldAutoPopup: true,
       severity: "positive",
-      ackKey: `${localDateKey}:target_rr_exceeded:${params.filterAccountId ?? "all"}`,
-      title: `Reminder Otomatis Jurnal: Target Harian (+$${dailyTargetUsd.toFixed(2)}) Terlampaui!`,
+      ackKey: `${localDateKey}:target_rr_exceeded:${acctScope}`,
+      title: `CUKUP HARI INI! Target Harian (+$${dailyTargetUsd.toFixed(2)}) Tercapai!`,
       message: `Profit uang asli hari ini sudah +$${roundedTodayPnl.toFixed(2)} dari target harian +$${dailyTargetUsd.toFixed(2)}${surplusTxt}.`,
-      actionHint: `Amankan profit hari ini (stop trading / WD sebagian) agar cuan tidak balik terkikis overtrading. Bila tetap lanjut entry, batasi maksimal siap rugi $${halfRUsd.toFixed(2)} saja.`,
+      actionHint: `Kunci profit & tutup chart hari ini agar tidak overtrade. Bila tetap ada momentum A+, batasi siap rugi maks $${halfRUsd.toFixed(2)} saja.`,
+    };
+  } else if (weeklyLossUsedPct >= 75) {
+    dailyRrReminder = {
+      kind: "near_weekly_max_loss",
+      shouldAutoPopup: false,
+      severity: "warning",
+      ackKey: `${localWeekKey}:near_weekly_max_loss:${acctScope}`,
+      title: `Peringatan Dini Mingguan: ${weeklyLossUsedPct}% Batas Rugi Terpakai`,
+      message: `Rugi minggu ini -$${Math.abs(roundedWeekPnl).toFixed(2)} dari batas maksimal -$${weeklyMaxLossUsd.toFixed(2)} (sisa aman mingguan tinggal $${weeklyBufferRemainingUsd.toFixed(2)}).`,
+      actionHint: `Pilih setup momentum terbaik saja dan kecilkan siap rugi ke maks $${halfRUsd.toFixed(2)}/trade.`,
     };
   } else if (dailyLossUsedPct >= 75) {
     dailyRrReminder = {
       kind: "near_max_loss_rr",
       shouldAutoPopup: false,
       severity: "warning",
-      ackKey: `${localDateKey}:near_max_loss_rr:${params.filterAccountId ?? "all"}`,
+      ackKey: `${localDateKey}:near_max_loss_rr:${acctScope}`,
       title: `Peringatan Dini: ${dailyLossUsedPct}% Batas Rugi Harian Terpakai`,
       message: `Rugi hari ini -$${Math.abs(roundedTodayPnl).toFixed(2)} dari batas maksimal -$${dailyMaxLossUsd.toFixed(2)} (sisa aman tinggal $${dailyBufferRemainingUsd.toFixed(2)}).`,
       actionHint: `Kecilkan ukuran posisi berikutnya (maksimal siap rugi $${halfRUsd.toFixed(2)}) sampai kembali profit.`,
@@ -871,7 +1000,7 @@ export function computeDisciplineCounters(params: {
       kind: "single_trade_over_1r",
       shouldAutoPopup: false,
       severity: "warning",
-      ackKey: `${localDateKey}:single_trade_over_1r:${params.filterAccountId ?? "all"}`,
+      ackKey: `${localDateKey}:single_trade_over_1r:${acctScope}`,
       title: `Reminder Ukuran Posisi: Ada Trade Rugi Melebihi -$${oneRUsd.toFixed(2)}`,
       message: `Tercatat ${todayOversizedLossCount} transaksi uang asli hari ini yang ruginya melebihi batas -$${oneRUsd.toFixed(2)}/trade (terbesar -$${worstLossUsd.toFixed(2)}).`,
       actionHint: `Gunakan Kalkulator Ukuran Posisi ($) sebelum entry berikutnya agar rugi saat kena Stop Loss terkunci di -$${oneRUsd.toFixed(2)}.`,
@@ -886,6 +1015,9 @@ export function computeDisciplineCounters(params: {
     isUsingFallbackCapital,
     riskPerTradePct,
     oneRUsd,
+    guardrailMode,
+    targetHorizonDays,
+    activeTradingDaysPerWeek,
     dailyMaxLossR,
     dailyMaxLossUsd,
     todayRealPnl: roundedTodayPnl,
@@ -919,6 +1051,11 @@ export function computeDisciplineCounters(params: {
     weeklySurplusUsd,
     weekDaysLeft,
     weeklyPacePerDayUsd,
+    weeklyMaxLossUsd,
+    weeklyBufferRemainingUsd,
+    weeklyLossUsedPct,
+    isWeeklyLockedOut,
+    isWeeklyTargetExceeded,
     weeklyStatus,
     monthRealPnl: roundedMonthPnl,
     monthVoucherHarvest: round2(monthVoucherHarvest),

@@ -766,6 +766,26 @@ export function TradeModal({
                 Math.round(
                   (counters.todayRealPnl + previewDual.realNetPnl) * 100
                 ) / 100;
+              const projectedWeekPnl =
+                Math.round(
+                  (counters.weekRealPnl + previewDual.realNetPnl) * 100
+                ) / 100;
+
+              if (
+                counters.weeklyMaxLossUsd > 0 &&
+                projectedWeekPnl <= -counters.weeklyMaxLossUsd
+              ) {
+                return (
+                  <div className="mt-2.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 tabular-nums">
+                    <strong>STOP MINGGU INI (Batas Rugi Mingguan):</strong>{" "}
+                    Transaksi ini (-${Math.abs(tradeUsd).toFixed(2)}) membuat
+                    total Minggu Ini menjadi{" "}
+                    <strong>-${Math.abs(projectedWeekPnl).toFixed(2)}</strong>{" "}
+                    (melewati batas aman mingguan -$
+                    {counters.weeklyMaxLossUsd.toFixed(2)}).
+                  </div>
+                );
+              }
 
               if (
                 counters.dailyMaxLossUsd > 0 &&
@@ -773,9 +793,9 @@ export function TradeModal({
               ) {
                 return (
                   <div className="mt-2.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 tabular-nums">
-                    <strong>Auto-Reminder Batas Rugi:</strong> Transaksi ini (-$
-                    {Math.abs(tradeUsd).toFixed(2)}) membuat total Hari Ini
-                    menjadi{" "}
+                    <strong>STOP HARI INI (Batas Rugi Harian):</strong>{" "}
+                    Transaksi ini (-${Math.abs(tradeUsd).toFixed(2)}) membuat
+                    total Hari Ini menjadi{" "}
                     <strong>-${Math.abs(projectedPnl).toFixed(2)}</strong>{" "}
                     (melewati batas rugi harian -$
                     {counters.dailyMaxLossUsd.toFixed(2)}).
@@ -797,16 +817,36 @@ export function TradeModal({
               }
 
               if (
+                (counters.guardrailMode === "hybrid" ||
+                  counters.guardrailMode === "weekly") &&
+                counters.weeklyTargetUsd > 0 &&
+                projectedWeekPnl >= counters.weeklyTargetUsd
+              ) {
+                return (
+                  <div className="mt-2.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 tabular-nums">
+                    <strong>CUKUP MINGGU INI (Target Mingguan):</strong>{" "}
+                    Transaksi ini (+${Math.abs(tradeUsd).toFixed(2)}) membawa
+                    profit Minggu Ini ke{" "}
+                    <strong>+${projectedWeekPnl.toFixed(2)}</strong> (mencapai
+                    target +${counters.weeklyTargetUsd.toFixed(2)}). Waktunya
+                    amankan profit &amp; stop overtrade!
+                  </div>
+                );
+              }
+
+              if (
+                (counters.guardrailMode === "hybrid" ||
+                  counters.guardrailMode === "daily") &&
                 counters.dailyTargetUsd > 0 &&
                 projectedPnl >= counters.dailyTargetUsd
               ) {
                 return (
                   <div className="mt-2.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 tabular-nums">
-                    <strong>Auto-Reminder Target Harian:</strong> Transaksi ini
-                    (+${Math.abs(tradeUsd).toFixed(2)}) membawa profit Hari Ini
-                    ke <strong>+${projectedPnl.toFixed(2)}</strong> (melampaui
-                    target +${counters.dailyTargetUsd.toFixed(2)}). Siap amankan
-                    profit!
+                    <strong>CUKUP HARI INI (Target Harian):</strong> Transaksi
+                    ini (+${Math.abs(tradeUsd).toFixed(2)}) membawa profit Hari
+                    Ini ke <strong>+${projectedPnl.toFixed(2)}</strong>{" "}
+                    (melampaui target +${counters.dailyTargetUsd.toFixed(2)}).
+                    Siap amankan profit!
                   </div>
                 );
               }

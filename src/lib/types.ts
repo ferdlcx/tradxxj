@@ -42,10 +42,22 @@ export type TargetPeriodStatus =
   | "deficit"
   | "locked_out";
 
+export type GuardrailMode = "hybrid" | "weekly" | "daily";
+
+export interface HybridGuardrailConfig {
+  mode: GuardrailMode;
+  targetHorizonDays: number;
+  activeTradingDaysPerWeek: number;
+  weeklyMaxLossUsd: number | null;
+}
+
 export type DailyRrReminderKind =
   | "none"
   | "target_rr_exceeded"
   | "max_loss_rr_exceeded"
+  | "weekly_target_exceeded"
+  | "weekly_max_loss_exceeded"
+  | "near_weekly_max_loss"
   | "single_trade_over_1r"
   | "near_max_loss_rr";
 
@@ -64,6 +76,10 @@ export interface DisciplineCounters {
   isUsingFallbackCapital: boolean;
   riskPerTradePct: number;
   oneRUsd: number;
+  // Hybrid momentum guardrail settings
+  guardrailMode: GuardrailMode;
+  targetHorizonDays: number;
+  activeTradingDaysPerWeek: number;
   // Daily target & guardrail
   dailyMaxLossR: number;
   dailyMaxLossUsd: number;
@@ -86,7 +102,7 @@ export interface DisciplineCounters {
   dailyRemainingUsd: number;
   dailySurplusUsd: number;
   dailyStatus: TargetPeriodStatus;
-  // Weekly target (Mon-Sun)
+  // Weekly target (Mon-Sun) & weekly loss guardrail
   weekRealPnl: number;
   weekVoucherHarvest: number;
   weekTradeCount: number;
@@ -99,6 +115,11 @@ export interface DisciplineCounters {
   weeklySurplusUsd: number;
   weekDaysLeft: number;
   weeklyPacePerDayUsd: number;
+  weeklyMaxLossUsd: number;
+  weeklyBufferRemainingUsd: number;
+  weeklyLossUsedPct: number;
+  isWeeklyLockedOut: boolean;
+  isWeeklyTargetExceeded: boolean;
   weeklyStatus: TargetPeriodStatus;
   // Monthly target
   monthRealPnl: number;
@@ -362,6 +383,7 @@ export interface PersonalVaultState {
   pockets: GoalPocket[];
   activePocketId: string | null;
   tradePocketMap?: Record<string, string>;
+  guardrailConfig?: HybridGuardrailConfig;
   habits: HabitDefinition[];
   habitSessions: HabitSession[];
 }

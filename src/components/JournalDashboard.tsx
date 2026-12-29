@@ -324,8 +324,15 @@ export function JournalDashboard({
         totalRealEquity: analytics.totalRealEquity,
         plan: initialPlan,
         filterAccountId: selectedAccountId,
+        guardrailConfig: vault.guardrailConfig,
       }),
-    [trades, analytics.totalRealEquity, initialPlan, selectedAccountId]
+    [
+      trades,
+      analytics.totalRealEquity,
+      initialPlan,
+      selectedAccountId,
+      vault.guardrailConfig,
+    ]
   );
 
   // Portfolio Assets (Fiat & Crypto) + Realtime CoinGecko Market State
@@ -2636,6 +2643,14 @@ export function JournalDashboard({
                   key={JSON.stringify(initialPlan)}
                   counters={disciplineCounters}
                   initialPlan={initialPlan}
+                  guardrailConfig={vault.guardrailConfig}
+                  activePocket={activeFocusPocket}
+                  onSaveGuardrailConfig={async (nextCfg) => {
+                    await handleSaveVault({
+                      ...vault,
+                      guardrailConfig: nextCfg,
+                    });
+                  }}
                   onPlanSaved={(msg) => {
                     setBannerMsg({ type: "ok", text: msg });
                     refreshData();

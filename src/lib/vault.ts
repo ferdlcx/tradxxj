@@ -1,15 +1,30 @@
 import type {
   GoalPocket,
   GoalPocketEntry,
+  GuardrailMode,
   HabitDefinition,
   HabitIconKey,
   HabitSession,
+  HybridGuardrailConfig,
   PersonalVaultState,
   PocketIconKey,
   Trade,
 } from "./types";
 
 export const VAULT_EXCHANGE_SENTINEL = "__vault_state__";
+
+export const DEFAULT_GUARDRAIL_CONFIG: HybridGuardrailConfig = {
+  mode: "hybrid",
+  targetHorizonDays: 30,
+  activeTradingDaysPerWeek: 4,
+  weeklyMaxLossUsd: null,
+};
+
+const VALID_GUARDRAIL_MODES = new Set<GuardrailMode>([
+  "hybrid",
+  "weekly",
+  "daily",
+]);
 
 export function createDefaultHabits(): HabitDefinition[] {
   const now = new Date().toISOString();
@@ -42,6 +57,7 @@ export function createDefaultVaultState(): PersonalVaultState {
     pockets: [],
     activePocketId: null,
     tradePocketMap: {},
+    guardrailConfig: { ...DEFAULT_GUARDRAIL_CONFIG },
     habits: createDefaultHabits(),
     habitSessions: [],
   };
@@ -179,10 +195,37 @@ export function parseVaultState(rawJson: string | null | undefined): PersonalVau
         ? rawActiveId
         : pockets[0]?.id ?? null;
 
+    const rawGuardrail =
+      parsed.guardrailConfig && typeof parsed.guardrailConfig === "object"
+        ? (parsed.guardrailConfig as Record<string, unknown>)
+        : null;
+    const rawMode = String(rawGuardrail?.mode ?? "hybrid") as GuardrailMode;
+    const guardrailConfig: HybridGuardrailConfig = {
+      mode: VALID_GUARDRAIL_MODES.has(rawMode) ? rawMode : "hybrid",
+      targetHorizonDays: Math.max(
+        1,
+        Math.min(365, Math.round(Number(rawGuardrail?.targetHorizonDays) || 30))
+      ),
+      activeTradingDaysPerWeek: Math.max(
+        1,
+        Math.min(
+          7,
+          Math.round(Number(rawGuardrail?.activeTradingDaysPerWeek) || 4)
+        )
+      ),
+      weeklyMaxLossUsd:
+        rawGuardrail?.weeklyMaxLossUsd !== null &&
+        rawGuardrail?.weeklyMaxLossUsd !== undefined &&
+        Number(rawGuardrail.weeklyMaxLossUsd) > 0
+          ? Math.round(Number(rawGuardrail.weeklyMaxLossUsd) * 100) / 100
+          : null,
+    };
+
     return {
       pockets,
       activePocketId,
       tradePocketMap,
+      guardrailConfig,
       habits,
       habitSessions,
     };
