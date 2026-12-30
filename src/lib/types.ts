@@ -44,11 +44,17 @@ export type TargetPeriodStatus =
 
 export type GuardrailMode = "hybrid" | "weekly" | "daily";
 
+export type DailyWeeklyLockReason =
+  | "weekly_target_achieved"
+  | "weekly_loss_breached"
+  | null;
+
 export interface HybridGuardrailConfig {
   mode: GuardrailMode;
   targetHorizonDays: number;
   activeTradingDaysPerWeek: number;
   weeklyMaxLossUsd: number | null;
+  autoSyncActivePocket?: boolean;
 }
 
 export type DailyRrReminderKind =
@@ -80,6 +86,12 @@ export interface DisciplineCounters {
   guardrailMode: GuardrailMode;
   targetHorizonDays: number;
   activeTradingDaysPerWeek: number;
+  isSyncedToActivePocket: boolean;
+  syncedPocketName: string | null;
+  momentumSessionTargetUsd: number;
+  // Daily auto-lock when weekly target or loss limit is already breached
+  isDailyLockedByWeekly: boolean;
+  dailyWeeklyLockReason: DailyWeeklyLockReason;
   // Daily target & guardrail
   dailyMaxLossR: number;
   dailyMaxLossUsd: number;

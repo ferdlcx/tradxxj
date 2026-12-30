@@ -6,6 +6,7 @@ import type {
   DisciplineCounters,
   EquityPoint,
   ExchangeSummary,
+  GoalPocket,
   HybridGuardrailConfig,
   MarginSource,
   TargetPeriodKey,
@@ -35,40 +36,40 @@ export const DAYS_PER_MONTH = 30;
 export const WEEKS_PER_MONTH = DAYS_PER_MONTH / DAYS_PER_WEEK;
 
 /**
- * Automatically derives Daily (per active trading day), Weekly (7d calendar),
- * and Monthly (30d) target values from whichever single period the user entered.
+ * Automatically derives Daily (1d), Weekly (7d), and Monthly (30d) target values
+ * using consistent calendar math (Daily × 7 = Weekly, Daily × 30 = Monthly).
  */
 export function deriveAutoTargets(
   source: TargetPeriodKey,
   rawValue: number,
-  activeDaysPerWeek = 4
+  _activeDaysPerWeek?: number
 ): { daily: number; weekly: number; monthly: number } {
+  void _activeDaysPerWeek;
   const safe = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
-  const activeDays = clamp(Math.round(Number(activeDaysPerWeek) || 4), 1, 7);
   if (safe === 0) {
     return { daily: 0, weekly: 0, monthly: 0 };
   }
   switch (source) {
     case "daily": {
-      const weekly = safe * activeDays;
       return {
         daily: safe,
-        weekly,
-        monthly: weekly * WEEKS_PER_MONTH,
+        weekly: safe * DAYS_PER_WEEK,
+        monthly: safe * DAYS_PER_MONTH,
       };
     }
     case "weekly": {
+      const daily = safe / DAYS_PER_WEEK;
       return {
-        daily: safe / activeDays,
+        daily,
         weekly: safe,
-        monthly: safe * WEEKS_PER_MONTH,
+        monthly: daily * DAYS_PER_MONTH,
       };
     }
     case "monthly": {
-      const weekly = safe / WEEKS_PER_MONTH;
+      const daily = safe / DAYS_PER_MONTH;
       return {
-        daily: weekly / activeDays,
-        weekly,
+        daily,
+        weekly: daily * DAYS_PER_WEEK,
         monthly: safe,
       };
     }
@@ -76,8 +77,8 @@ export function deriveAutoTargets(
 }
 
 /**
- * Derives daily/weekly/monthly profit targets & safe momentum loss guardrails
- * from a goal pocket's dollar target and deadline horizon (in calendar days).
+ * Derives consistent calendar daily/weekly/monthly profit targets & safe momentum
+ * loss guardrails from a goal pocket's dollar target and horizon (in calendar days).
  */
 export function deriveTargetsFromHorizon(
   targetUsd: number,
@@ -87,6 +88,7 @@ export function deriveTargetsFromHorizon(
   daily: number;
   weekly: number;
   monthly: number;
+  momentumSessionTarget: number;
   recommendedMaxLossPerTrade: number;
   recommendedDailyMaxLoss: number;
   recommendedWeeklyMaxLoss: number;
@@ -94,24 +96,32 @@ export function deriveTargetsFromHorizon(
   const safeTarget = Math.max(0, Number(targetUsd) || 0);
   const safeDays = clamp(Math.round(Number(horizonDays) || 30), 1, 365);
   const activeDays = clamp(Math.round(Number(activeDaysPerWeek) || 4), 1, 7);
-  const weeks = Math.max(1 / 7, safeDays / DAYS_PER_WEEK);
 
-  const weekly = round2(safeTarget / weeks);
-  const daily = round2(weekly / activeDays);
-  const monthly = round2((safeTarget / safeDays) * DAYS_PER_MONTH);
+  const rawDaily = safeTarget / safeDays;
+  const daily = round2(rawDaily);
+  const weekly =
+    safeDays <= DAYS_PER_WEEK
+      ? round2(safeTarget)
+      : round2(rawDaily * DAYS_PER_WEEK);
+  const monthly =
+    safeDays === DAYS_PER_MONTH
+      ? round2(safeTarget)
+      : round2(rawDaily * DAYS_PER_MONTH);
 
-  const recommendedDailyMaxLoss = round2(Math.max(1, daily * 0.6));
-  const recommendedMaxLossPerTrade = round2(
-    Math.max(0.5, recommendedDailyMaxLoss / 2)
+  const momentumSessionTarget = round2(weekly / activeDays);
+  const recommendedWeeklyMaxLoss = round2(Math.max(3, weekly * 0.5));
+  const recommendedDailyMaxLoss = round2(
+    Math.max(1.5, recommendedWeeklyMaxLoss * 0.4)
   );
-  const recommendedWeeklyMaxLoss = round2(
-    Math.max(2, recommendedDailyMaxLoss * 2.5)
+  const recommendedMaxLossPerTrade = round2(
+    Math.max(1, recommendedDailyMaxLoss * 0.5)
   );
 
   return {
     daily,
     weekly,
     monthly,
+    momentumSessionTarget,
     recommendedMaxLossPerTrade,
     recommendedDailyMaxLoss,
     recommendedWeeklyMaxLoss,
@@ -120,10 +130,10 @@ export function deriveTargetsFromHorizon(
 
 export const DEFAULT_TRADING_PLAN: TradingPlan = {
   base_capital_override: null,
-  risk_per_trade_pct: 3.5,
-  daily_max_loss_r: 2.0,
-  weekly_target_pct: 10.5,
-  monthly_target_pct: 45.0,
+  risk_per_trade_pct: 2.0,
+  daily_max_loss_r: 2.5,
+  weekly_target_pct: 28.0,
+  monthly_target_pct: 120.0,
   weekly_target_usd_override: null,
   monthly_target_usd_override: null,
   maker_fee_pct: 0.02,
@@ -594,6 +604,7 @@ export function computeDisciplineCounters(params: {
   plan?: TradingPlan | null;
   filterAccountId?: string;
   guardrailConfig?: HybridGuardrailConfig | null;
+  activePocket?: GoalPocket | null;
 }): DisciplineCounters {
   const plan = params.plan ?? DEFAULT_TRADING_PLAN;
   const guardrailMode = params.guardrailConfig?.mode ?? "hybrid";
@@ -607,6 +618,16 @@ export function computeDisciplineCounters(params: {
     1,
     7
   );
+  const autoSyncActivePocket =
+    params.guardrailConfig?.autoSyncActivePocket !== false;
+  const syncedPocket =
+    autoSyncActivePocket &&
+    params.activePocket &&
+    params.activePocket.targetUsd > 0
+      ? params.activePocket
+      : null;
+  const isSyncedToActivePocket = Boolean(syncedPocket);
+  const syncedPocketName = syncedPocket?.name ?? null;
   const filteredTrades = (
     params.filterAccountId && params.filterAccountId !== "all"
       ? params.trades.filter((t) => t.account_id === params.filterAccountId)
@@ -625,24 +646,54 @@ export function computeDisciplineCounters(params: {
   const effectiveCapital =
     overrideCap ?? (params.totalRealEquity > 0 ? params.totalRealEquity : 50);
 
-  const riskPerTradePct = Math.max(0.01, Number(plan.risk_per_trade_pct) || 3.5);
-  const rawOneRUsd = (effectiveCapital * riskPerTradePct) / 100;
+  const syncedTargets = syncedPocket
+    ? deriveTargetsFromHorizon(
+        syncedPocket.targetUsd,
+        syncedPocket.targetDays && syncedPocket.targetDays > 0
+          ? syncedPocket.targetDays
+          : targetHorizonDays,
+        activeTradingDaysPerWeek
+      )
+    : null;
+
+  const hasCustomPlan = Boolean(params.plan);
+  const riskPerTradePct = hasCustomPlan
+    ? Math.max(0.01, Number(plan.risk_per_trade_pct) || 2.0)
+    : syncedTargets && effectiveCapital > 0
+      ? round4((syncedTargets.recommendedMaxLossPerTrade / effectiveCapital) * 100)
+      : Math.max(0.01, Number(plan.risk_per_trade_pct) || 2.0);
+  const rawOneRUsd = hasCustomPlan
+    ? (effectiveCapital * riskPerTradePct) / 100
+    : syncedTargets
+      ? syncedTargets.recommendedMaxLossPerTrade
+      : (effectiveCapital * riskPerTradePct) / 100;
   const oneRUsd = round2(rawOneRUsd);
 
-  const dailyMaxLossR = Math.max(0.1, Number(plan.daily_max_loss_r) || 2);
-  const dailyMaxLossUsd = round2(rawOneRUsd * dailyMaxLossR);
+  const dailyMaxLossR = hasCustomPlan
+    ? Math.max(0.1, Number(plan.daily_max_loss_r) || 2.5)
+    : syncedTargets && rawOneRUsd > 0
+      ? round4(syncedTargets.recommendedDailyMaxLoss / rawOneRUsd)
+      : Math.max(0.1, Number(plan.daily_max_loss_r) || 2.5);
+  const dailyMaxLossUsd = hasCustomPlan
+    ? round2(rawOneRUsd * dailyMaxLossR)
+    : syncedTargets
+      ? syncedTargets.recommendedDailyMaxLoss
+      : round2(rawOneRUsd * dailyMaxLossR);
   const weeklyMaxLossUsd =
     params.guardrailConfig?.weeklyMaxLossUsd !== null &&
     params.guardrailConfig?.weeklyMaxLossUsd !== undefined &&
     Number(params.guardrailConfig.weeklyMaxLossUsd) > 0
       ? round2(Number(params.guardrailConfig.weeklyMaxLossUsd))
-      : round2(dailyMaxLossUsd * 2.5);
+      : syncedTargets && !hasCustomPlan
+        ? syncedTargets.recommendedWeeklyMaxLoss
+        : round2(dailyMaxLossUsd * 2.5);
 
-  const rawWeeklyPct = Math.max(0, Number(plan.weekly_target_pct) || 10.5);
-  const weeklyTargetUsd =
-    plan.weekly_target_usd_override !== null &&
-    plan.weekly_target_usd_override !== undefined &&
-    Number(plan.weekly_target_usd_override) > 0
+  const rawWeeklyPct = Math.max(0, Number(plan.weekly_target_pct) || 28);
+  const weeklyTargetUsd = syncedTargets
+    ? syncedTargets.weekly
+    : plan.weekly_target_usd_override !== null &&
+        plan.weekly_target_usd_override !== undefined &&
+        Number(plan.weekly_target_usd_override) > 0
       ? round2(Number(plan.weekly_target_usd_override))
       : round2((effectiveCapital * rawWeeklyPct) / 100);
   const weeklyTargetPct =
@@ -650,11 +701,12 @@ export function computeDisciplineCounters(params: {
       ? round2((weeklyTargetUsd / effectiveCapital) * 100)
       : round2(rawWeeklyPct);
 
-  const rawMonthlyPct = Math.max(0, Number(plan.monthly_target_pct) || 45);
-  const monthlyTargetUsd =
-    plan.monthly_target_usd_override !== null &&
-    plan.monthly_target_usd_override !== undefined &&
-    Number(plan.monthly_target_usd_override) > 0
+  const rawMonthlyPct = Math.max(0, Number(plan.monthly_target_pct) || 120);
+  const monthlyTargetUsd = syncedTargets
+    ? syncedTargets.monthly
+    : plan.monthly_target_usd_override !== null &&
+        plan.monthly_target_usd_override !== undefined &&
+        Number(plan.monthly_target_usd_override) > 0
       ? round2(Number(plan.monthly_target_usd_override))
       : round2((effectiveCapital * rawMonthlyPct) / 100);
   const monthlyTargetPct =
@@ -662,11 +714,16 @@ export function computeDisciplineCounters(params: {
       ? round2((monthlyTargetUsd / effectiveCapital) * 100)
       : round2(rawMonthlyPct);
 
-  const dailyTargetUsd = round2(weeklyTargetUsd / activeTradingDaysPerWeek);
+  const dailyTargetUsd = syncedTargets
+    ? syncedTargets.daily
+    : round2(weeklyTargetUsd / DAYS_PER_WEEK);
   const dailyTargetPct =
     effectiveCapital > 0
       ? round2((dailyTargetUsd / effectiveCapital) * 100)
-      : round2(weeklyTargetPct / activeTradingDaysPerWeek);
+      : round2(weeklyTargetPct / DAYS_PER_WEEK);
+  const momentumSessionTargetUsd = round2(
+    weeklyTargetUsd / activeTradingDaysPerWeek
+  );
 
   // Calendar boundaries in user's local timezone
   const now = new Date();
@@ -851,6 +908,16 @@ export function computeDisciplineCounters(params: {
   const isWeeklyTargetExceeded =
     weeklyTargetUsd > 0 && roundedWeekPnl >= weeklyTargetUsd;
 
+  const weeklyLockByLoss = isWeeklyLockedOut;
+  const weeklyLockByTarget =
+    isWeeklyTargetExceeded && guardrailMode !== "daily";
+  const isDailyLockedByWeekly = weeklyLockByLoss || weeklyLockByTarget;
+  const dailyWeeklyLockReason = weeklyLockByLoss
+    ? "weekly_loss_breached"
+    : weeklyLockByTarget
+      ? "weekly_target_achieved"
+      : null;
+
   const dailyProgressPct = computeProgressPct(roundedTodayPnl, dailyTargetUsd);
   const weeklyProgressPct = computeProgressPct(roundedWeekPnl, weeklyTargetUsd);
   const monthlyProgressPct = computeProgressPct(
@@ -1018,6 +1085,11 @@ export function computeDisciplineCounters(params: {
     guardrailMode,
     targetHorizonDays,
     activeTradingDaysPerWeek,
+    isSyncedToActivePocket,
+    syncedPocketName,
+    momentumSessionTargetUsd,
+    isDailyLockedByWeekly,
+    dailyWeeklyLockReason,
     dailyMaxLossR,
     dailyMaxLossUsd,
     todayRealPnl: roundedTodayPnl,

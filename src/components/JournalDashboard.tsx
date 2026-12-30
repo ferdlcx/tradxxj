@@ -79,6 +79,7 @@ import {
   ArrowUpDown,
   ChevronDown,
   Music,
+  Lock,
   Pause,
   Play,
 } from "lucide-react";
@@ -317,6 +318,14 @@ export function JournalDashboard({
     ]
   );
 
+  const activeFocusPocket = useMemo(() => {
+    if (vault.pockets.length === 0) return null;
+    return (
+      vault.pockets.find((p) => p.id === vault.activePocketId) ??
+      vault.pockets[0]
+    );
+  }, [vault.pockets, vault.activePocketId]);
+
   const disciplineCounters = useMemo(
     () =>
       computeDisciplineCounters({
@@ -325,6 +334,7 @@ export function JournalDashboard({
         plan: initialPlan,
         filterAccountId: selectedAccountId,
         guardrailConfig: vault.guardrailConfig,
+        activePocket: activeFocusPocket,
       }),
     [
       trades,
@@ -332,6 +342,7 @@ export function JournalDashboard({
       initialPlan,
       selectedAccountId,
       vault.guardrailConfig,
+      activeFocusPocket,
     ]
   );
 
@@ -1237,14 +1248,6 @@ export function JournalDashboard({
     [vault, trades]
   );
 
-  const activeFocusPocket = useMemo(() => {
-    if (vault.pockets.length === 0) return null;
-    return (
-      vault.pockets.find((p) => p.id === vault.activePocketId) ??
-      vault.pockets[0]
-    );
-  }, [vault.pockets, vault.activePocketId]);
-
   const activeFocusBalance = activeFocusPocket
     ? pocketBalances.byPocketId[activeFocusPocket.id] ?? null
     : null;
@@ -2012,16 +2015,26 @@ export function JournalDashboard({
                   type="button"
                   onClick={() => setManualRrModalOpen(true)}
                   className={`cursor-pointer hidden sm:inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition-colors ${
-                    disciplineCounters.isDailyLockedOut
+                    disciplineCounters.dailyRrReminder.severity === "danger"
                       ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
                       : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                   }`}
                 >
-                  <BellRing aria-hidden="true" className="h-3.5 w-3.5" />
+                  {disciplineCounters.isDailyLockedByWeekly ? (
+                    <Lock aria-hidden="true" className="h-3.5 w-3.5" />
+                  ) : (
+                    <BellRing aria-hidden="true" className="h-3.5 w-3.5" />
+                  )}
                   <span>
-                    {disciplineCounters.isDailyLockedOut
-                      ? `Stop Rugi ${fmtUsd(disciplineCounters.todayRealPnl)}`
-                      : `Target ${fmtUsd(disciplineCounters.todayRealPnl)} ✓`}
+                    {disciplineCounters.dailyRrReminder.kind ===
+                    "weekly_max_loss_exceeded"
+                      ? `Stop Mingguan ${fmtUsd(disciplineCounters.weekRealPnl)}`
+                      : disciplineCounters.dailyRrReminder.kind ===
+                          "weekly_target_exceeded"
+                        ? `Mingguan ${fmtUsd(disciplineCounters.weekRealPnl)} • Terkunci`
+                        : disciplineCounters.isDailyLockedOut
+                          ? `Stop Rugi ${fmtUsd(disciplineCounters.todayRealPnl)}`
+                          : `Target ${fmtUsd(disciplineCounters.todayRealPnl)} ✓`}
                   </span>
                 </button>
               ) : null}
@@ -2042,10 +2055,26 @@ export function JournalDashboard({
                 type="button"
                 disabled={initialAccounts.length === 0}
                 onClick={() => setTradeModalOpen(true)}
-                className="cursor-pointer inline-flex items-center gap-1.5 rounded-md bg-[#0F766E] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-40"
+                className={`cursor-pointer inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40 transition-colors ${
+                  disciplineCounters.isDailyLockedByWeekly
+                    ? disciplineCounters.dailyWeeklyLockReason ===
+                      "weekly_loss_breached"
+                      ? "border border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                      : "border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                    : "bg-[#0F766E] text-white hover:bg-[#115E59]"
+                }`}
               >
-                <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-                <span>Catat Trade</span>
+                {disciplineCounters.isDailyLockedByWeekly ? (
+                  <>
+                    <Lock aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>Trade Terkunci</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>Catat Trade</span>
+                  </>
+                )}
               </button>
             </>
           ) : (
@@ -2079,6 +2108,19 @@ export function JournalDashboard({
                 <X aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             </div>
+          ) : null}
+
+          {/* Top Priority on Main Trading/Pockets View: Kantong Dompet Target (Harian / Mingguan / Bulanan) */}
+          {primaryTab === "pockets" ? (
+            <TargetGuardrailStrip
+              counters={disciplineCounters}
+              usdToIdr={market.usdToIdr}
+              onOpenRiskTab={
+                tradingSubTab !== "target"
+                  ? () => openTradingSubTab("target")
+                  : undefined
+              }
+            />
           ) : null}
 
           {/* Automatic Daily Habit Routine Reminder Banner (Gitar, Drum, etc.) */}
@@ -2186,6 +2228,18 @@ export function JournalDashboard({
           {/* PRIMARY VIEW 1 (UNIFIED): KANTONG TARGET + HISTORY PNL & TRADING (NON-COMPOUNDING) */}
           {primaryTab === "pockets" ? (
             <div className="space-y-6">
+              {/* Automatic Daily Dollar Target / Loss Reminder Banner */}
+              <DailyRrReminderBanner
+                counters={disciplineCounters}
+                notifPermission={notifPermission}
+                onRequestNotifPermission={handleRequestNotifPermission}
+                onOpenDetail={
+                  disciplineCounters.dailyRrReminder.shouldAutoPopup
+                    ? () => setManualRrModalOpen(true)
+                    : undefined
+                }
+              />
+
               {/* Clean Sub-View Bar unifying Kantong & Trading Tools */}
               <div
                 role="tablist"
@@ -2238,18 +2292,6 @@ export function JournalDashboard({
                 })}
               </div>
 
-              {/* Automatic Daily Dollar Target / Loss Reminder Banner */}
-              <DailyRrReminderBanner
-                counters={disciplineCounters}
-                notifPermission={notifPermission}
-                onRequestNotifPermission={handleRequestNotifPermission}
-                onOpenDetail={
-                  disciplineCounters.dailyRrReminder.shouldAutoPopup
-                    ? () => setManualRrModalOpen(true)
-                    : undefined
-                }
-              />
-
               {/* Expiring Voucher Semantic Alert */}
               {analytics.expiringSoonVouchers.length > 0 ? (
                 <div
@@ -2294,6 +2336,8 @@ export function JournalDashboard({
                     usdToIdr={market.usdToIdr}
                     totalAssetsUsd={combinedNetWorthUsd}
                     canRecordTrade={initialAccounts.length > 0}
+                    isWeeklyLocked={disciplineCounters.isDailyLockedByWeekly}
+                    weeklyLockReason={disciplineCounters.dailyWeeklyLockReason}
                     activeTimerSummary={activeTimerSummary}
                     onSaveVault={handleSaveVault}
                     onStartHabitQuick={(habitId) => {
@@ -2309,13 +2353,6 @@ export function JournalDashboard({
                     onOpenTradeModal={() => setTradeModalOpen(true)}
                     onOpenCsvModal={() => setCsvModalOpen(true)}
                     onBannerMsg={(type, text) => setBannerMsg({ type, text })}
-                  />
-
-                  {/* B. Daily / Weekly / Monthly Target Progress (Flat Non-Compounding Base) */}
-                  <TargetGuardrailStrip
-                    counters={disciplineCounters}
-                    usdToIdr={market.usdToIdr}
-                    onOpenRiskTab={() => openTradingSubTab("target")}
                   />
 
                   {/* Compact 1-Click 5 CEX Starter when 0 accounts exist */}

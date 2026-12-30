@@ -9,6 +9,7 @@ import {
   toLocalDateKey,
 } from "@/lib/vault";
 import type {
+  DailyWeeklyLockReason,
   GoalPocket,
   GoalPocketEntry,
   HabitIconKey,
@@ -57,6 +58,8 @@ interface GoalPocketsWorkspaceProps {
   usdToIdr: number;
   totalAssetsUsd: number;
   canRecordTrade: boolean;
+  isWeeklyLocked?: boolean;
+  weeklyLockReason?: DailyWeeklyLockReason;
   activeTimerSummary?: ActiveTimerSummary | null;
   onSaveVault: (next: PersonalVaultState) => Promise<void>;
   onStartHabitQuick: (habitId: string) => void;
@@ -177,6 +180,8 @@ export function GoalPocketsWorkspace({
   usdToIdr,
   totalAssetsUsd,
   canRecordTrade,
+  isWeeklyLocked = false,
+  weeklyLockReason = null,
   activeTimerSummary,
   onSaveVault,
   onStartHabitQuick,
@@ -651,10 +656,40 @@ export function GoalPocketsWorkspace({
   const activeTradeCount = activeBalance?.tradeCount ?? 0;
 
   const activePaceDays = activePocket?.targetDays ?? 30;
-  const activeDailySaveUsd =
+  const fullDailyTargetUsd = activePocket
+    ? Math.round((activePocket.targetUsd / Math.max(1, activePaceDays)) * 100) /
+      100
+    : 0;
+  const fullWeeklyTargetUsd = activePocket
+    ? activePaceDays <= 7
+      ? Math.round(activePocket.targetUsd * 100) / 100
+      : Math.round(
+          ((activePocket.targetUsd / Math.max(1, activePaceDays)) * 7) * 100
+        ) / 100
+    : 0;
+
+  // Compute remaining calendar days purely from activePocket.createdAt vs todayKey
+  const remainingPaceDays = (() => {
+    if (!activePocket?.createdAt) return Math.max(1, activePaceDays);
+    const createdDt = new Date(activePocket.createdAt);
+    if (Number.isNaN(createdDt.getTime())) return Math.max(1, activePaceDays);
+    const [ty, tm, td] = todayKey.split("-").map(Number);
+    const todayMidnightMs = new Date(ty, tm - 1, td).getTime();
+    const createdMidnightMs = new Date(
+      createdDt.getFullYear(),
+      createdDt.getMonth(),
+      createdDt.getDate()
+    ).getTime();
+    const elapsedDays = Math.max(
+      0,
+      Math.floor((todayMidnightMs - createdMidnightMs) / 86_400_000)
+    );
+    return Math.max(1, activePaceDays - elapsedDays);
+  })();
+
+  const remainingDailyCicilUsd =
     activeRemainingUsd > 0
-      ? Math.round((activeRemainingUsd / Math.max(1, activePaceDays)) * 100) /
-        100
+      ? Math.round((activeRemainingUsd / remainingPaceDays) * 100) / 100
       : 0;
 
   // SVG Ring calculation
@@ -951,24 +986,44 @@ export function GoalPocketsWorkspace({
                 </p>
                 <p className="text-[10px] tabular-nums text-teal-100/75 truncate">
                   {activeRemainingUsd > 0
-                    ? formatIdr(activeRemainingUsd * safeUsdToIdr)
+                    ? `${formatIdr(activeRemainingUsd * safeUsdToIdr)} • Cicil sisa ${fmtUsd(remainingDailyCicilUsd)}/hr (${remainingPaceDays} hr)`
                     : `Surplus +${fmtUsd(activeBalance?.surplusUsd ?? 0)}`}
                 </p>
               </div>
 
               <div className="rounded-xl bg-white/10 px-3 py-2.5">
                 <p className="text-[11px] text-teal-100/80">
-                  Kejar Harian ({activePaceDays} hr)
+                  Target Rencana ({activePaceDays} hr)
                 </p>
-                <p className="mt-0.5 font-display text-sm sm:text-base font-bold tabular-nums text-emerald-200">
-                  {fmtUsd(activeDailySaveUsd)}
-                  <span className="text-[11px] font-normal text-teal-100/80">
-                    /hr
-                  </span>
-                </p>
-                <p className="text-[10px] tabular-nums text-teal-100/75 truncate">
-                  ≈ {formatIdr(activeDailySaveUsd * safeUsdToIdr)}
-                </p>
+                {isWeeklyLocked ? (
+                  <>
+                    <p
+                      className={`mt-0.5 inline-flex items-center gap-1 font-display text-sm sm:text-base font-bold ${
+                        weeklyLockReason === "weekly_loss_breached"
+                          ? "text-rose-200"
+                          : "text-emerald-200"
+                      }`}
+                    >
+                      <Lock aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                      <span>Libur (Terkunci)</span>
+                    </p>
+                    <p className="text-[10px] tabular-nums text-teal-100/80 truncate">
+                      Target {fmtUsd(fullWeeklyTargetUsd)}/mgg ({fmtUsd(fullDailyTargetUsd)}/hr)
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-0.5 font-display text-sm sm:text-base font-bold tabular-nums text-emerald-200">
+                      {fmtUsd(fullDailyTargetUsd)}
+                      <span className="text-[11px] font-normal text-teal-100/80">
+                        /hr
+                      </span>
+                    </p>
+                    <p className="text-[10px] tabular-nums text-teal-100/75 truncate">
+                      ≈ {formatIdr(fullDailyTargetUsd * safeUsdToIdr)} • {fmtUsd(fullWeeklyTargetUsd)}/mgg
+                    </p>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -1002,10 +1057,25 @@ export function GoalPocketsWorkspace({
                     <button
                       type="button"
                       onClick={onOpenTradeModal}
-                      className="cursor-pointer inline-flex items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#115E59]"
+                      className={`cursor-pointer inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                        isWeeklyLocked
+                          ? weeklyLockReason === "weekly_loss_breached"
+                            ? "border border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                            : "border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                          : "bg-[#0F766E] text-white hover:bg-[#115E59]"
+                      }`}
                     >
-                      <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span>Trade</span>
+                      {isWeeklyLocked ? (
+                        <>
+                          <Lock aria-hidden="true" className="h-3.5 w-3.5" />
+                          <span>Terkunci</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                          <span>Trade</span>
+                        </>
+                      )}
                     </button>
                   ) : null}
                 </div>

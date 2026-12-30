@@ -18,6 +18,7 @@ export const DEFAULT_GUARDRAIL_CONFIG: HybridGuardrailConfig = {
   targetHorizonDays: 30,
   activeTradingDaysPerWeek: 4,
   weeklyMaxLossUsd: null,
+  autoSyncActivePocket: true,
 };
 
 const VALID_GUARDRAIL_MODES = new Set<GuardrailMode>([
@@ -219,6 +220,10 @@ export function parseVaultState(rawJson: string | null | undefined): PersonalVau
         Number(rawGuardrail.weeklyMaxLossUsd) > 0
           ? Math.round(Number(rawGuardrail.weeklyMaxLossUsd) * 100) / 100
           : null,
+      autoSyncActivePocket:
+        rawGuardrail?.autoSyncActivePocket !== undefined
+          ? Boolean(rawGuardrail.autoSyncActivePocket)
+          : true,
     };
 
     return {

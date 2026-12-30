@@ -19,6 +19,7 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Lock,
   ShieldAlert,
   Target,
 } from "lucide-react";
@@ -68,6 +69,10 @@ export function TradeModal({
   const [selectedPocketId, setSelectedPocketId] = useState(
     activePocketId ?? pockets[0]?.id ?? ""
   );
+  const [unlockOverride, setUnlockOverride] = useState(false);
+  const isWeeklyLocked = Boolean(counters?.isDailyLockedByWeekly);
+  const isWeeklyLockByLoss =
+    counters?.dailyWeeklyLockReason === "weekly_loss_breached";
   const [symbol, setSymbol] = useState("BTC/USDT");
   const [side, setSide] = useState<TradeSide>("long");
   const [leverage, setLeverage] = useState("20");
@@ -922,6 +927,44 @@ export function TradeModal({
           </div>
         ) : null}
 
+        {isWeeklyLocked ? (
+          <div
+            role="alert"
+            className={`space-y-2.5 rounded-lg border p-3.5 text-xs ${
+              isWeeklyLockByLoss
+                ? "border-red-200 bg-red-50 text-red-800"
+                : "border-emerald-200 bg-emerald-50 text-emerald-900"
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <Lock aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">
+                  {isWeeklyLockByLoss
+                    ? "Mode Trade Dikunci — Batas Rugi Mingguan Terlewati"
+                    : "Mode Trade Dikunci — Target Mingguan Sudah Tembus"}
+                </p>
+                <p>
+                  {isWeeklyLockByLoss
+                    ? "Minggu ini sudah menyentuh batas stop rugi. Istirahat sampai Senin depan agar modal tetap aman."
+                    : "Profit minggu ini sudah cukup! Amankan hasil & jangan overtrade sampai Senin depan."}
+                </p>
+              </div>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 rounded-md border border-current/20 bg-white/80 px-2.5 py-2 text-[11px] font-medium text-slate-800">
+              <input
+                type="checkbox"
+                checked={unlockOverride}
+                onChange={(e) => setUnlockOverride(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+              />
+              <span>
+                Buka kunci sementara (hanya untuk catat trade lama yang ketinggalan)
+              </span>
+            </label>
+          </div>
+        ) : null}
+
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-4">
           <button
             type="button"
@@ -932,16 +975,22 @@ export function TradeModal({
           </button>
           <button
             type="submit"
-            disabled={loading}
-            className="cursor-pointer inline-flex items-center gap-2 rounded-md bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
+            disabled={loading || (isWeeklyLocked && !unlockOverride)}
+            className="cursor-pointer inline-flex items-center gap-2 rounded-md bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-2"
           >
             {loading ? (
               <Loader2
                 aria-hidden="true"
                 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
               />
+            ) : isWeeklyLocked && !unlockOverride ? (
+              <Lock aria-hidden="true" className="h-3.5 w-3.5" />
             ) : null}
-            <span>Simpan ke Buku Besar</span>
+            <span>
+              {isWeeklyLocked && !unlockOverride
+                ? "Terkunci sampai Senin"
+                : "Simpan ke Buku Besar"}
+            </span>
           </button>
         </div>
       </form>

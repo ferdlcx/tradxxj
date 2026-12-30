@@ -24,6 +24,7 @@ import {
   Check,
   CheckCircle2,
   Loader2,
+  Lock,
   ShieldAlert,
   Sparkles,
   Target,
@@ -535,11 +536,15 @@ export function TargetGuardrailStrip({
       remainingUsd: counters.monthlyRemainingUsd,
       rightHint:
         counters.monthlyRemainingUsd > 0
-          ? `~$${counters.monthlyPacePerDayUsd.toFixed(2)}/hr (${counters.monthDaysLeft} hr)`
+          ? counters.isDailyLockedByWeekly
+            ? "Tunggu Senin (Mingguan terkunci)"
+            : `~$${counters.monthlyPacePerDayUsd.toFixed(2)}/hr (${counters.monthDaysLeft} hr)`
           : "Kantong penuh!",
     },
   ] as const;
 
+  const isWeeklyLockByLoss =
+    counters.dailyWeeklyLockReason === "weekly_loss_breached";
   const modeBadgeLabel =
     counters.guardrailMode === "hybrid"
       ? `Hybrid Momentum • ${counters.activeTradingDaysPerWeek} hr/mgg`
@@ -564,18 +569,41 @@ export function TargetGuardrailStrip({
             {modeBadgeLabel}
           </span>
 
-          <span
-            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset ${
-              counters.isDailyLockedOut
-                ? "bg-red-50 text-red-700 ring-red-600/20"
-                : counters.dailyLossUsedPct >= 50
-                  ? "bg-amber-50 text-[#B45309] ring-amber-600/20"
-                  : "bg-white text-slate-700 ring-slate-200"
-            }`}
-          >
-            Stop Rugi Harian -${counters.dailyMaxLossUsd.toFixed(2)} (Sisa $
-            {counters.dailyBufferRemainingUsd.toFixed(2)})
-          </span>
+          {counters.isSyncedToActivePocket && counters.syncedPocketName ? (
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-inset ring-slate-200">
+              Sinkron Kantong: {counters.syncedPocketName}
+            </span>
+          ) : null}
+
+          {counters.isDailyLockedByWeekly ? (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${
+                isWeeklyLockByLoss
+                  ? "bg-red-50 text-red-700 ring-red-600/25"
+                  : "bg-emerald-50 text-emerald-800 ring-emerald-600/25"
+              }`}
+            >
+              <Lock aria-hidden="true" className="h-3 w-3" />
+              <span>
+                {isWeeklyLockByLoss
+                  ? "Harian Dikunci • Stop Rugi Mingguan"
+                  : "Harian Dikunci • Mingguan Tembus"}
+              </span>
+            </span>
+          ) : (
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset ${
+                counters.isDailyLockedOut
+                  ? "bg-red-50 text-red-700 ring-red-600/20"
+                  : counters.dailyLossUsedPct >= 50
+                    ? "bg-amber-50 text-[#B45309] ring-amber-600/20"
+                    : "bg-white text-slate-700 ring-slate-200"
+              }`}
+            >
+              Stop Rugi Harian -${counters.dailyMaxLossUsd.toFixed(2)} (Sisa $
+              {counters.dailyBufferRemainingUsd.toFixed(2)})
+            </span>
+          )}
 
           <span
             className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset ${
@@ -612,94 +640,196 @@ export function TargetGuardrailStrip({
 
       {/* 3 Visual Target Wallet Pocket Cards */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
-        {pockets.map((p) => (
-          <article
-            key={p.key}
-            className={`pocket-card rounded-2xl border bg-white p-4 flex flex-col justify-between gap-3 ${
-              p.status === "achieved"
-                ? "border-emerald-200"
-                : p.status === "locked_out"
-                  ? "border-red-200"
-                  : "border-slate-200/90"
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <h3 className="font-display text-sm font-semibold text-slate-900">
-                    {p.title}
-                  </h3>
-                  <span
-                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${p.meta.badgeClass}`}
-                  >
-                    {p.meta.label}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-[11px] text-slate-500">{p.subtitle}</p>
-                {p.key === "daily" &&
-                counters.todayTradeCount === 0 &&
-                counters.weekTradeCount > 0 ? (
-                  <p className="mt-0.5 text-[10px] text-[#0F766E]">
-                    Trade tanggal kemarin otomatis masuk Kantong Mingguan &amp; Kantong Target
-                  </p>
-                ) : null}
-
-                <div className="mt-2.5 tabular-nums">
-                  <p className="font-display text-xl font-bold tracking-tight">
-                    <span
-                      className={
-                        p.pnlUsd > 0
-                          ? "text-emerald-700"
-                          : p.pnlUsd < 0
-                            ? "text-red-700"
-                            : "text-slate-900"
-                      }
-                    >
-                      {fmtUsd(p.pnlUsd)}
-                    </span>{" "}
-                    <span className="text-xs font-medium text-slate-400">
-                      / ${p.targetUsd.toFixed(2)}
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Target ≈ {fmtRp(p.targetUsd)}
-                  </p>
-                </div>
-              </div>
-
-              <PocketRing pct={p.pct} status={p.status} />
-            </div>
-
-            <div className="space-y-2">
-              <div
-                className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
-                role="progressbar"
-                aria-valuenow={Math.max(0, Math.min(100, Math.round(p.pct)))}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label={`Progres ${p.title} ${p.pct}%`}
+        {pockets.map((p) => {
+          if (p.key === "daily" && counters.isDailyLockedByWeekly) {
+            const isLoss = isWeeklyLockByLoss;
+            return (
+              <article
+                key={p.key}
+                className={`pocket-card rounded-2xl border p-4 flex flex-col justify-between gap-3 ${
+                  isLoss
+                    ? "border-red-200 bg-red-50/45"
+                    : "border-emerald-200 bg-emerald-50/45"
+                }`}
               >
-                <div
-                  className={`h-full rounded-full transition-all duration-300 motion-reduce:transition-none ${p.meta.barClass}`}
-                  style={{ width: `${p.barPct}%` }}
-                />
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="font-display text-sm font-semibold text-slate-900">
+                        Kantong Harian
+                      </h3>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                          isLoss
+                            ? "bg-red-100 text-red-700 ring-red-600/25"
+                            : "bg-emerald-100 text-emerald-800 ring-emerald-600/25"
+                        }`}
+                      >
+                        <Lock aria-hidden="true" className="h-2.5 w-2.5" />
+                        <span>
+                          {isLoss ? "Terkunci • Stop" : "Terkunci • Libur"}
+                        </span>
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-600">
+                      {isLoss
+                        ? "Batas rugi mingguan terlewati — wajib berhenti"
+                        : "Target mingguan sudah tembus — libur trade dulu"}
+                    </p>
+
+                    <div className="mt-2.5 tabular-nums">
+                      <p
+                        className={`font-display text-xl font-bold tracking-tight ${
+                          isLoss ? "text-red-700" : "text-emerald-800"
+                        }`}
+                      >
+                        {isLoss ? "Terkunci (Stop)" : "Terkunci (Cukup!)"}
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        {isLoss
+                          ? `Mingguan ${fmtUsd(counters.weekRealPnl)} • Buka Senin (${counters.weekDaysLeft} hr)`
+                          : `Mingguan ${fmtUsd(counters.weekRealPnl)} (Surplus +$${counters.weeklySurplusUsd.toFixed(2)}) • Buka Senin (${counters.weekDaysLeft} hr)`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`relative inline-flex h-13 w-13 shrink-0 items-center justify-center rounded-full border-4 ${
+                      isLoss
+                        ? "border-red-500 bg-white text-red-700"
+                        : "border-emerald-600 bg-white text-emerald-700"
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <Lock className="h-4 w-4" />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full bg-white/80"
+                    role="progressbar"
+                    aria-valuenow={100}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label="Kantong Harian terkunci otomatis"
+                  >
+                    <div
+                      className={`h-full w-full rounded-full ${
+                        isLoss ? "bg-red-600" : "bg-emerald-600"
+                      }`}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span
+                      className={`font-semibold ${
+                        isLoss ? "text-red-700" : "text-emerald-800"
+                      }`}
+                    >
+                      Jatah harian dikunci otomatis
+                    </span>
+                    <span className="text-slate-600">
+                      {isLoss ? "Lindungi modal" : "Anti-overtrade"}
+                    </span>
+                  </div>
+                </div>
+              </article>
+            );
+          }
+
+          return (
+            <article
+              key={p.key}
+              className={`pocket-card rounded-2xl border bg-white p-4 flex flex-col justify-between gap-3 ${
+                p.status === "achieved"
+                  ? "border-emerald-200"
+                  : p.status === "locked_out"
+                    ? "border-red-200"
+                    : "border-slate-200/90"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="font-display text-sm font-semibold text-slate-900">
+                      {p.title}
+                    </h3>
+                    <span
+                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${p.meta.badgeClass}`}
+                    >
+                      {p.meta.label}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    {p.subtitle}
+                  </p>
+                  {p.key === "daily" &&
+                  counters.todayTradeCount === 0 &&
+                  counters.weekTradeCount > 0 ? (
+                    <p className="mt-0.5 text-[10px] text-[#0F766E]">
+                      Trade tanggal kemarin otomatis masuk Kantong Mingguan &amp;
+                      Kantong Target
+                    </p>
+                  ) : null}
+
+                  <div className="mt-2.5 tabular-nums">
+                    <p className="font-display text-xl font-bold tracking-tight">
+                      <span
+                        className={
+                          p.pnlUsd > 0
+                            ? "text-emerald-700"
+                            : p.pnlUsd < 0
+                              ? "text-red-700"
+                              : "text-slate-900"
+                        }
+                      >
+                        {fmtUsd(p.pnlUsd)}
+                      </span>{" "}
+                      <span className="text-xs font-medium text-slate-400">
+                        / ${p.targetUsd.toFixed(2)}
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Target ≈ {fmtRp(p.targetUsd)}
+                    </p>
+                  </div>
+                </div>
+
+                <PocketRing pct={p.pct} status={p.status} />
               </div>
 
-              <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
-                {p.status === "achieved" ? (
-                  <span className="font-semibold text-emerald-700">
-                    Penuh! Surplus +{fmtUsd(p.surplusUsd, false)}
-                  </span>
-                ) : (
-                  <span className="font-medium text-slate-700">
-                    Kurang {fmtUsd(p.remainingUsd, false)} lagi
-                  </span>
-                )}
-                <span className="text-slate-500">{p.rightHint}</span>
+              <div className="space-y-2">
+                <div
+                  className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
+                  role="progressbar"
+                  aria-valuenow={Math.max(0, Math.min(100, Math.round(p.pct)))}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={`Progres ${p.title} ${p.pct}%`}
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 motion-reduce:transition-none ${p.meta.barClass}`}
+                    style={{ width: `${p.barPct}%` }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-600">
+                  {p.status === "achieved" ? (
+                    <span className="font-semibold text-emerald-700">
+                      Penuh! Surplus +{fmtUsd(p.surplusUsd, false)}
+                    </span>
+                  ) : (
+                    <span className="font-medium text-slate-700">
+                      Kurang {fmtUsd(p.remainingUsd, false)} lagi
+                    </span>
+                  )}
+                  <span className="text-slate-500">{p.rightHint}</span>
+                </div>
               </div>
-            </div>
-          </article>
-        ))}
+            </article>
+          );
+        })}
       </div>
     </section>
   );
@@ -736,13 +866,16 @@ export function RiskTargetFullView({
       counters.activeTradingDaysPerWeek ??
       4
   );
+  const [autoSyncPocket, setAutoSyncPocket] = useState<boolean>(
+    guardrailConfig?.autoSyncActivePocket !== false
+  );
 
   // Always default to Dollar ($ USDT) view first as preferred by user
-  const initialDailyUsd = counters.dailyTargetUsd > 0 ? counters.dailyTargetUsd : 5;
+  const initialDailyUsd = counters.dailyTargetUsd > 0 ? counters.dailyTargetUsd : 4;
   const initialWeeklyUsd =
-    counters.weeklyTargetUsd > 0 ? counters.weeklyTargetUsd : 20;
+    counters.weeklyTargetUsd > 0 ? counters.weeklyTargetUsd : 28;
   const initialMonthlyUsd =
-    counters.monthlyTargetUsd > 0 ? counters.monthlyTargetUsd : 85;
+    counters.monthlyTargetUsd > 0 ? counters.monthlyTargetUsd : 120;
 
   // Plan editor state — 100% Dollar-first
   const [baseCapOverride, setBaseCapOverride] = useState(
@@ -754,12 +887,12 @@ export function RiskTargetFullView({
     fmtInputNumber(counters.oneRUsd > 0 ? counters.oneRUsd : 2)
   );
   const [maxLossDailyUsdInput, setMaxLossDailyUsdInput] = useState(
-    fmtInputNumber(counters.dailyMaxLossUsd > 0 ? counters.dailyMaxLossUsd : 3.5)
+    fmtInputNumber(counters.dailyMaxLossUsd > 0 ? counters.dailyMaxLossUsd : 5)
   );
   const [maxLossWeeklyUsdInput, setMaxLossWeeklyUsdInput] = useState(
     fmtInputNumber(
       guardrailConfig?.weeklyMaxLossUsd ??
-        (counters.weeklyMaxLossUsd > 0 ? counters.weeklyMaxLossUsd : 8.75)
+        (counters.weeklyMaxLossUsd > 0 ? counters.weeklyMaxLossUsd : 12.5)
     )
   );
 
@@ -821,12 +954,16 @@ export function RiskTargetFullView({
     Math.min(365, Math.round(Number(targetHorizonDaysInput) || 30))
   );
 
-  // Handle typing into ANY ONE of Harian / Mingguan / Bulanan -> auto-calculate the other two
+  // Handle typing into ANY ONE of Harian / Mingguan / Bulanan -> auto-calculate using pure 7d/30d calendar math
   function handleTargetInputChange(
     source: TargetPeriodKey,
     rawText: string,
-    daysOverride?: number
+    daysOverride?: number,
+    isManualEdit = true
   ) {
+    if (isManualEdit) {
+      setAutoSyncPocket(false);
+    }
     setActivePeriodSource(source);
     const parsed = Number(rawText);
     const validNum =
@@ -856,13 +993,6 @@ export function RiskTargetFullView({
 
   function handleActiveDaysChange(nextDays: number) {
     setActiveDaysPerWeek(nextDays);
-    const currentRaw =
-      activePeriodSource === "daily"
-        ? dailyTargetInput
-        : activePeriodSource === "weekly"
-          ? weeklyTargetInput
-          : monthlyTargetInput;
-    handleTargetInputChange(activePeriodSource, currentRaw, nextDays);
   }
 
   function handleSyncActivePocket(daysOverride?: number) {
@@ -877,6 +1007,7 @@ export function RiskTargetFullView({
       nextHorizon,
       activeDaysPerWeek
     );
+    setAutoSyncPocket(true);
     setTargetUnit("usd");
     setTargetHorizonDaysInput(String(nextHorizon));
     setActivePeriodSource("weekly");
@@ -897,6 +1028,7 @@ export function RiskTargetFullView({
         nextDays,
         activeDaysPerWeek
       );
+      setAutoSyncPocket(true);
       setTargetUnit("usd");
       setActivePeriodSource("weekly");
       setDailyTargetInput(fmtInputNumber(res.daily));
@@ -906,10 +1038,13 @@ export function RiskTargetFullView({
   }
 
   function handleApplyMomentumSafeLimits() {
-    const dailyVal = liveResolvedTargets.dailyUsd > 0 ? liveResolvedTargets.dailyUsd : 5;
-    const recDailyLoss = Math.round(Math.max(1, dailyVal * 0.6) * 100) / 100;
-    const recTradeLoss = Math.round(Math.max(0.5, recDailyLoss / 2) * 100) / 100;
-    const recWeeklyLoss = Math.round(Math.max(2, recDailyLoss * 2.5) * 100) / 100;
+    const weeklyVal =
+      liveResolvedTargets.weeklyUsd > 0 ? liveResolvedTargets.weeklyUsd : 28;
+    const recWeeklyLoss = Math.round(Math.max(3, weeklyVal * 0.5) * 100) / 100;
+    const recDailyLoss =
+      Math.round(Math.max(1.5, recWeeklyLoss * 0.4) * 100) / 100;
+    const recTradeLoss =
+      Math.round(Math.max(1, recDailyLoss * 0.5) * 100) / 100;
     setMaxLossPerTradeUsdInput(fmtInputNumber(recTradeLoss));
     setCalcRiskUsd(fmtInputNumber(recTradeLoss));
     setMaxLossDailyUsdInput(fmtInputNumber(recDailyLoss));
@@ -944,10 +1079,11 @@ export function RiskTargetFullView({
     setMonthlyTargetInput(converted > 0 ? fmtInputNumber(derived.monthly) : "");
   }
 
-  function handleApplyDollarPreset(dailyUsdVal: number) {
+  function handleApplyWeeklyPreset(weeklyUsdVal: number) {
+    setAutoSyncPocket(false);
     setTargetUnit("usd");
-    setActivePeriodSource("daily");
-    const derived = deriveAutoTargets("daily", dailyUsdVal, activeDaysPerWeek);
+    setActivePeriodSource("weekly");
+    const derived = deriveAutoTargets("weekly", weeklyUsdVal);
     setDailyTargetInput(fmtInputNumber(derived.daily));
     setWeeklyTargetInput(fmtInputNumber(derived.weekly));
     setMonthlyTargetInput(fmtInputNumber(derived.monthly));
@@ -1141,6 +1277,7 @@ export function RiskTargetFullView({
           targetHorizonDays: liveHorizonDays,
           activeTradingDaysPerWeek: activeDaysPerWeek,
           weeklyMaxLossUsd: Math.round(liveMaxLossWeeklyUsd * 100) / 100,
+          autoSyncActivePocket: autoSyncPocket,
         });
       }
 
@@ -1166,8 +1303,6 @@ export function RiskTargetFullView({
 
   return (
     <div className="space-y-6">
-      <TargetGuardrailStrip counters={counters} />
-
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[0.98fr_1.02fr]">
         {/* Left / First: Auto-Calculated Dollar Target (Bulanan <-> Mingguan <-> Harian) & Dollar Loss Limits */}
         <section
@@ -1265,6 +1400,44 @@ export function RiskTargetFullView({
                 ))}
               </div>
 
+              {/* Auto-Sync Active Pocket vs Custom Manual Target Toggle */}
+              {activePocket ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#0F766E]/20 bg-white px-2.5 py-2 text-[11px]">
+                  <span className="text-slate-700">
+                    Sumber angka target:{" "}
+                    <strong className="text-slate-900">
+                      {autoSyncPocket
+                        ? `Otomatis Ikuti "${activePocket.name}"`
+                        : "Custom Manual ($)"}
+                    </strong>
+                  </span>
+                  <div className="inline-flex rounded-md bg-slate-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSyncActivePocket()}
+                      className={`cursor-pointer rounded px-2 py-0.5 font-semibold transition-colors ${
+                        autoSyncPocket
+                          ? "bg-[#0F766E] text-white"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Otomatis Kantong
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAutoSyncPocket(false)}
+                      className={`cursor-pointer rounded px-2 py-0.5 font-semibold transition-colors ${
+                        !autoSyncPocket
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Custom Manual ($)
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               {/* Target Horizon Days + Active Momentum Days/Week */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="rounded-md border border-slate-200 bg-white p-2.5 space-y-1.5">
@@ -1341,9 +1514,13 @@ export function RiskTargetFullView({
                       </button>
                     ))}
                   </div>
-                  <p className="text-[10px] text-slate-500">
-                    Target Harian = Target Mingguan ÷ {activeDaysPerWeek} hari
-                    aktif
+                  <p className="text-[10px] text-slate-500 tabular-nums">
+                    Panduan per sesi momentum: ≈ $
+                    {(
+                      liveResolvedTargets.weeklyUsd /
+                      Math.max(1, activeDaysPerWeek)
+                    ).toFixed(2)}
+                    /sesi • Rata-rata kalender tetap ÷ 7 / ÷ 30
                   </p>
                 </div>
               </div>
@@ -1587,19 +1764,19 @@ export function RiskTargetFullView({
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <span className="text-[11px] text-slate-500">
-                  1 Minggu = {activeDaysPerWeek} Hari Aktif • 1 Bulan = 30 Hari
+                  1 Minggu = 7 Hari • 1 Bulan = 30 Hari
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { label: "$3/hr", dailyUsd: 3 },
-                    { label: "$5/hr", dailyUsd: 5 },
-                    { label: "$10/hr", dailyUsd: 10 },
-                    { label: "$25/hr", dailyUsd: 25 },
+                    { label: "$20/mgg", weeklyUsd: 20 },
+                    { label: "$30/mgg", weeklyUsd: 30 },
+                    { label: "$50/mgg", weeklyUsd: 50 },
+                    { label: "$70/mgg", weeklyUsd: 70 },
                   ].map((preset) => (
                     <button
                       key={preset.label}
                       type="button"
-                      onClick={() => handleApplyDollarPreset(preset.dailyUsd)}
+                      onClick={() => handleApplyWeeklyPreset(preset.weeklyUsd)}
                       className="cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                     >
                       {preset.label}
